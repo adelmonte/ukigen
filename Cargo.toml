@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pe", "crates/core", "crates/initrd", "bins/ukigen"]
+members = ["crates/pe", "crates/core", "crates/initrd", "bins/ukigen", "bins/ukigen-init", "tests/qemu/testroot"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,3 +22,7 @@ codegen-units = 1
 panic = "abort"
 strip = true
 opt-level = 3
+
+# The init runs as PID 1 inside the initramfs: keep it small.
+[profile.release.package.ukigen-init]
+opt-level = "s"

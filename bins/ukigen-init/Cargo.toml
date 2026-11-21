@@ -1,0 +1,11 @@
+[package]
+name = "ukigen-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PID 1 for ukigen/booster initramfs images"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"

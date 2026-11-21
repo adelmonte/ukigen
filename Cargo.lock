@@ -441,6 +441,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ukigen-init"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "ukigen-initrd"
 version = "0.1.0"
 dependencies = [
@@ -459,6 +468,13 @@ name = "ukigen-pe"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "ukigen-testroot"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
