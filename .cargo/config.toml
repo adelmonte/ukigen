@@ -1,0 +1,5 @@
+# ukigen-init is built for *-unknown-linux-musl; ring (used by the SSH server) compiles a
+# little C/asm, and clang cross-compiles for musl without a musl-gcc toolchain.
+[env]
+CC_x86_64_unknown_linux_musl = "clang"
+CC_aarch64_unknown_linux_musl = "clang"

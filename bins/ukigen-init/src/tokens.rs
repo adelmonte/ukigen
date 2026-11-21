@@ -157,6 +157,75 @@ fn token_password(t: &Token, name: &str, cancel: &AtomicBool, version: u16) -> R
     }
 }
 
+// ---- passphrases arriving from elsewhere (SSH) ----
+
+type Reply = mpsc::Sender<(String, bool)>;
+type Offer = (Zeroizing<Vec<u8>>, Reply);
+
+static PENDING: std::sync::Mutex<Vec<(u64, String, mpsc::Sender<Offer>)>> = std::sync::Mutex::new(Vec::new());
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Names of devices currently waiting for a passphrase.
+pub fn pending_names() -> Vec<String> {
+    let mut v: Vec<String> = PENDING.lock().unwrap().iter().map(|(_, n, _)| n.clone()).collect();
+    v.sort();
+    v
+}
+
+/// Offer a passphrase to every waiting device; returns the names it unlocked.
+pub fn submit_passphrase(pass: &[u8]) -> Vec<String> {
+    let targets: Vec<mpsc::Sender<Offer>> = PENDING.lock().unwrap().iter().map(|(_, _, t)| t.clone()).collect();
+    let (rtx, rrx) = mpsc::channel();
+    let mut asked = 0;
+    for t in targets {
+        if t.send((Zeroizing::new(pass.to_vec()), rtx.clone())).is_ok() {
+            asked += 1;
+        }
+    }
+    drop(rtx);
+    let mut unlocked = Vec::new();
+    for _ in 0..asked {
+        // generous: an Argon2 keyslot can take seconds per try
+        match rrx.recv_timeout(Duration::from_secs(120)) {
+            Ok((name, true)) => unlocked.push(name),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    unlocked
+}
+
+/// Worker: try passphrases offered from outside (SSH) until cancelled.
+fn remote_worker(d: &Device, slots: &[i32], name: &str, cancel: &AtomicBool) -> Option<Volume> {
+    let (tx, rx) = mpsc::channel::<Offer>();
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    PENDING.lock().unwrap().push((id, name.to_string(), tx));
+    let result = loop {
+        if cancel.load(Ordering::Relaxed) {
+            break None;
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok((pass, reply)) => {
+                let v = try_slots(d, slots, &pass);
+                if v.is_some() {
+                    // leave the waiting list before answering, so the SSH prompt doesn't
+                    // ask for this device again
+                    PENDING.lock().unwrap().retain(|(i, _, _)| *i != id);
+                }
+                let _ = reply.send((name.to_string(), v.is_some()));
+                if v.is_some() {
+                    crate::luks::cache_passphrase(pass);
+                    break v;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => break None,
+        }
+    };
+    PENDING.lock().unwrap().retain(|(i, _, _)| *i != id);
+    result
+}
+
 /// Try one token; Some(volume) if it unlocked the device.
 fn run_token(d: &Device, t: &Token, name: &str, cancel: &AtomicBool) -> Option<Volume> {
     match token_password(t, name, cancel, d.version) {
@@ -273,8 +342,15 @@ where
                 }
             }
         }
-        // phase 2: keyfile / keyboard joins the race
+        // phase 2: keyfile / keyboard (and SSH, when enabled) join the race
         if result.is_none() {
+            if crate::ssh::enabled() {
+                let (tx, cancel, pw_slots) = (tx.clone(), &cancel, &pw_slots);
+                workers += 1;
+                sc.spawn(move || {
+                    let _ = tx.send(remote_worker(d, pw_slots, &m.name, cancel));
+                });
+            }
             let (tx, cancel, pw_slots, fallback) = (tx.clone(), &cancel, &pw_slots, &fallback);
             workers += 1;
             sc.spawn(move || {

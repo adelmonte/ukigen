@@ -6,7 +6,7 @@ pkgdesc='Fast UKI and initramfs builder; drop-in for ukify/eukify and booster'
 arch=('x86_64' 'aarch64')
 license=('LGPL-2.1-or-later')
 depends=('gcc-libs' 'glibc' 'xz')
-makedepends=('rustup')  # needs the $CARCH-unknown-linux-musl target
+makedepends=('rustup' 'clang')  # needs the $CARCH-unknown-linux-musl target
 optdepends=('systemd: provides the sd-stub linux*.efi.stub (or put a stub in /usr/lib/ukigen/)'
             'sbsigntools: Secure Boot signing')
 provides=('ukify' 'eukify' 'booster')

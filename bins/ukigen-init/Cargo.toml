@@ -22,3 +22,5 @@ p384 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 p521 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 rand_core = "0.6"
 num-bigint = "0.4"
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }

@@ -42,6 +42,10 @@ pub fn try_slots(d: &Device, slots: &[i32], pass: &[u8]) -> Option<Volume> {
     None
 }
 
+pub fn cache_passphrase(p: Zeroizing<Vec<u8>>) {
+    PASS_CACHE.lock().unwrap().push(p);
+}
+
 fn try_cached(d: &Device, slots: &[i32]) -> Option<Volume> {
     let cached: Vec<Zeroizing<Vec<u8>>> = PASS_CACHE.lock().unwrap().clone();
     cached.iter().find_map(|p| try_slots(d, slots, p))

@@ -283,6 +283,27 @@ run() {
         fido_image fido
         bootpass fido2-pin fido.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" lfp.img 0000 1234
         grep -aq "unlocked via FIDO2" fido2-pin.log || { echo "FAIL fido2-pin: not unlocked by FIDO2"; fail=1; } ;;
+    ssh-unlock)
+        mkluks ls --type luks2 --pbkdf pbkdf2 --iter-time 100
+        rm -f hostkey hostkey.pub clientkey clientkey.pub
+        ssh-keygen -q -t ed25519 -N '' -f hostkey && chmod 600 hostkey
+        ssh-keygen -q -t ed25519 -N '' -f clientkey
+        image sshimg "compression: zstd\nnetwork:\n  dhcp: true\n  ssh_host_key: $W/hostkey\n  ssh_authorized_keys: $W/clientkey.pub\n"
+        LD_LIBRARY_PATH=${QEMU_LD:-} timeout 120 "$QEMU" -enable-kvm -cpu host -m 1024 -nographic -no-reboot -kernel "$MODS/vmlinuz" -initrd sshimg.img \
+            -append "console=ttyS0 panic=-1 root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" \
+            -drive file=ls.img,format=raw,if=virtio -nic user,model=e1000,hostfwd=tcp:127.0.0.1:2222-:22 < /dev/null > ssh-unlock.log 2>&1 &
+        local qpid=$!
+        for _ in $(seq 300); do grep -aq "ssh: listening" ssh-unlock.log && grep -aq "Enter passphrase" ssh-unlock.log && break; sleep 0.1; done
+        sleep 1
+        # wrong key first must be rejected, then the right key unlocks
+        printf 'correct horse\n' | timeout 20 ssh -T -p 2222 -i hostkey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes root@127.0.0.1 unlock > ssh-bad.out 2>&1
+        printf 'nope\ncorrect horse\n' | timeout 30 ssh -T -p 2222 -i clientkey -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 unlock > ssh.out 2>&1
+        wait $qpid
+        if grep -aq "UKIGEN-ROOT-OK" ssh-unlock.log && grep -q "Unlocked:" ssh.out && grep -q "did not unlock" ssh.out && grep -q "Permission denied" ssh-bad.out; then
+            echo "ok   ssh-unlock: wrong key refused, wrong passphrase rejected, right one unlocked over SSH"
+        else
+            echo "FAIL ssh-unlock"; cat ssh-bad.out ssh.out; grep -aE "ssh|booster:" ssh-unlock.log | tail -8; fail=1
+        fi ;;
     *) echo "unknown scenario $1"; fail=1 ;;
     esac
 }
@@ -290,7 +311,7 @@ run() {
 # always rebuild the base image so every scenario boots the current ukigen-init
 image plain 'compression: zstd\n'
 [ $# -eq 0 ] && set -- ext4-uuid ext4-label ext4-path gpt-partuuid gpt-partlabel gpt-partnroff sata-byid nvme initarg timeout \
-    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static tpm2 tpm2-pin clevis-tang clevis-tang-luks1 clevis-tpm2 clevis-sss fido2 fido2-pin
+    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static tpm2 tpm2-pin clevis-tang clevis-tang-luks1 clevis-tpm2 clevis-sss fido2 fido2-pin ssh-unlock
 for s in "$@"; do run "$s"; done
 [ -f tang.pid ] && kill "$(cat tang.pid)" 2>/dev/null && rm -f tang.pid
 exit $fail

@@ -51,7 +51,7 @@ Speed on the same inputs:
 | `vconsole` (keymap, font) | ✅ | ✅ (unit-tested; not QEMU-tested) |
 | `enable_zfs`, `zfs_import_params`, `zfs_cache_path` | ✅ | ✅ via zpool/zfs like booster (not QEMU-tested: no ZFS in the test kernel) |
 | `network` (dhcp, static ip, interfaces) | ✅ | ✅ |
-| `network.ssh_*` (remote unlock over SSH) | ✅ | 🚧 |
+| `network.ssh_*` (remote unlock over SSH: public-key auth, passphrase offered to every waiting device) | ✅ | ✅ QEMU-tested with OpenSSH (wrong key refused, wrong passphrase rejected) |
 | LUKS token `systemd-tpm2` (PCR policy, PIN incl. systemd 257+ Argon2id PIN, persisted or created SRK) | — | ✅ QEMU + swtpm with real systemd-cryptenroll tokens |
 | `systemd-tpm2` signed PCR policies (`tpm2_pubkey`) and pcrlock | — | 🚧 falls back to passphrase (booster lacks these too) |
 | LUKS token `systemd-fido2`, `enable_fido2` (PIN, touch, PIN protocols 1 and 2) | ✅ | ✅ pure-Rust CTAP2; QEMU-tested against a software authenticator (no hardware key in CI) |

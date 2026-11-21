@@ -19,6 +19,7 @@ mod mapping;
 mod modules;
 mod network;
 mod plymouth;
+mod ssh;
 mod state;
 mod sync;
 mod sys;
@@ -407,6 +408,9 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     std::thread::spawn(scan_sys_modaliases);
     sync::go(scan_sys_block);
     network::scan_existing();
+    if let Some(n) = &s.config.network {
+        ssh::start(n);
+    }
     if s.config.enablezfs {
         zfs::mount_root()?;
     }
@@ -419,6 +423,7 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     } else {
         s.root_mounted.wait();
     }
+    ssh::shutdown();
     network::shutdown();
     s.modules.total.wait();
     switch_root(start).map_err(BootError::Msg)
