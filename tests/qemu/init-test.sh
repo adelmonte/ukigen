@@ -136,11 +136,22 @@ run() {
         printf 'cryptroot UUID=%s %s luks,x-initrd.attach,discard\n' "$LUKS_UUID" "$W/rootkey.bin" > ct
         image ctk "compression: zstd\ncrypttab_path: $W/ct\n"
         boot luks2-crypttab-keyfile ctk.img "root=/dev/mapper/cryptroot" -drive file=l3.img,format=raw,if=virtio ;;
+    net-dhcp)
+        # root never appears: boot waits (mount_timeout) while the network comes up
+        image net "compression: zstd\nmount_timeout: 12s\nnetwork:\n  dhcp: true\n"
+        LD_LIBRARY_PATH=${QEMU_LD:-} timeout 60 "$QEMU" -enable-kvm -cpu host -m 1024 -nographic -no-reboot -kernel "$MODS/vmlinuz" -initrd net.img \
+            -append "console=ttyS0 root=LABEL=missing booster.log=debug,console" -nic user,model=e1000 < /dev/null > net-dhcp.log 2>&1
+        grep -q "DHCP lease 10.0.2.15/24 router Some(10.0.2.2)" net-dhcp.log && echo "ok   net-dhcp: lease 10.0.2.15/24 via 10.0.2.2" || { echo "FAIL net-dhcp: no lease"; grep -i "dhcp\|network\|eth\|enp" net-dhcp.log | tail -5; fail=1; } ;;
+    net-static)
+        image nets "compression: zstd\nmount_timeout: 8s\nnetwork:\n  ip: 10.0.2.20/24\n  gateway: 10.0.2.2\n  dns_servers: 10.0.2.3\n"
+        LD_LIBRARY_PATH=${QEMU_LD:-} timeout 60 "$QEMU" -enable-kvm -cpu host -m 1024 -nographic -no-reboot -kernel "$MODS/vmlinuz" -initrd nets.img \
+            -append "console=ttyS0 root=LABEL=missing booster.log=debug,console" -nic user,model=e1000 < /dev/null > net-static.log 2>&1
+        grep -q "network configured" net-static.log && echo "ok   net-static: configured" || { echo "FAIL net-static"; grep -i "network\|eth" net-static.log | tail -5; fail=1; } ;;
     *) echo "unknown scenario $1"; fail=1 ;;
     esac
 }
 
 [ $# -eq 0 ] && set -- ext4-uuid ext4-label ext4-path gpt-partuuid gpt-partlabel gpt-partnroff sata-byid nvme initarg timeout \
-    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile
+    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static
 for s in "$@"; do run "$s"; done
 exit $fail

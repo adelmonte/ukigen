@@ -15,6 +15,7 @@ mod log;
 mod luks;
 mod mapping;
 mod modules;
+mod network;
 mod state;
 mod sync;
 mod sys;
@@ -50,6 +51,9 @@ fn handle_uevent(ev: uevent::UEvent) {
         sync::go(move || modules::load_modalias(&a));
     } else if ev.get("SUBSYSTEM") == "block" {
         sync::go(move || handle_block_uevent(&ev));
+    } else if ev.get("SUBSYSTEM") == "net" && ev.action == "add" {
+        let ifname = ev.get("INTERFACE").to_string();
+        sync::go(move || network::initialize_interface(&ifname));
     }
 }
 
@@ -385,6 +389,7 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     }
     std::thread::spawn(scan_sys_modaliases);
     sync::go(scan_sys_block);
+    network::scan_existing();
     if s.config.enablezfs {
         zfs::mount_root()?;
     }
@@ -397,6 +402,7 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     } else {
         s.root_mounted.wait();
     }
+    network::shutdown();
     s.modules.total.wait();
     switch_root(start).map_err(BootError::Msg)
 }

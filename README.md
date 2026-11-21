@@ -48,9 +48,9 @@ Speed on the same inputs:
 | `rd.luks.uuid/name/key/options/header`, `root=`, `resume=`, `rootflags`, `rootfstype`, `ro/rw`, `init=`, `booster.log`, `booster.debug`, `quiet`, module params | — | ✅ |
 | root by UUID / LABEL / PARTUUID / PARTLABEL / PARTNROFF / by-path / by-id / GPT auto-discovery | — | ✅ |
 | ext4, btrfs (multi-device wait), xfs, f2fs, vfat, iso9660, erofs, swap resume, fsck | — | ✅ |
-| `vconsole` (keymap, font) | ✅ | 🚧 |
-| `enable_zfs`, `zfs_import_params`, `zfs_cache_path` | ✅ | 🚧 |
-| `network` (dhcp, static ip, interfaces) | ✅ | 🚧 |
+| `vconsole` (keymap, font) | ✅ | ✅ (unit-tested; not QEMU-tested) |
+| `enable_zfs`, `zfs_import_params`, `zfs_cache_path` | ✅ | ✅ via zpool/zfs like booster (not QEMU-tested: no ZFS in the test kernel) |
+| `network` (dhcp, static ip, interfaces) | ✅ | ✅ |
 | `network.ssh_*` (remote unlock over SSH) | ✅ | 🚧 |
 | LUKS token `systemd-tpm2` (incl. PIN) | — | 🚧 falls back to passphrase |
 | LUKS token `systemd-fido2`, `enable_fido2` | ✅ | 🚧 falls back to passphrase |
