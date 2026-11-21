@@ -43,7 +43,23 @@ impl Settings {
         macro_rules! pick {
             ($($f:ident),*) => { Settings { $($f: over.$f.clone().or_else(|| self.$f.clone()),)* } };
         }
-        pick!(esp, output_dir, name, cmdline, splash, microcode, initrd, extra_initrd, booster_config, init_binary, stub, os_release, sbat, universal, keep_backup)
+        pick!(
+            esp,
+            output_dir,
+            name,
+            cmdline,
+            splash,
+            microcode,
+            initrd,
+            extra_initrd,
+            booster_config,
+            init_binary,
+            stub,
+            os_release,
+            sbat,
+            universal,
+            keep_backup
+        )
     }
 }
 
@@ -67,7 +83,9 @@ pub struct FileConfig {
 pub fn load_config(path: &Path, explicit: bool) -> Result<FileConfig, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => Ok(FileConfig::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => {
+            Ok(FileConfig::default())
+        }
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
@@ -81,7 +99,9 @@ pub struct Kernel {
 
 pub fn discover_kernels(modules_root: &Path) -> Vec<Kernel> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(modules_root) else { return out };
+    let Ok(rd) = std::fs::read_dir(modules_root) else {
+        return out;
+    };
     for e in rd.flatten() {
         let dir = e.path();
         let vmlinuz = dir.join("vmlinuz");
@@ -94,7 +114,11 @@ pub fn discover_kernels(modules_root: &Path) -> Vec<Kernel> {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| kver.clone());
-        out.push(Kernel { kver, pkgbase, vmlinuz });
+        out.push(Kernel {
+            kver,
+            pkgbase,
+            vmlinuz,
+        });
     }
     out.sort_by(|a, b| a.pkgbase.cmp(&b.pkgbase).then(a.kver.cmp(&b.kver)));
     out
@@ -109,8 +133,13 @@ fn statfs_is_vfat(p: &Path) -> bool {
     unsafe extern "C" {
         fn statfs(path: *const std::ffi::c_char, buf: *mut Statfs) -> i32;
     }
-    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return false };
-    let mut s = Statfs { f_type: 0, rest: [0; 15] };
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mut s = Statfs {
+        f_type: 0,
+        rest: [0; 15],
+    };
     // SAFETY: valid C string and buffer large enough for struct statfs on 64-bit Linux.
     let r = unsafe { statfs(c.as_ptr(), &mut s) };
     r == 0 && s.f_type == 0x4d44
@@ -123,12 +152,14 @@ pub fn detect_esp(cfg: Option<&str>) -> Result<PathBuf, String> {
     if let Some(e) = cfg.filter(|e| *e != "auto") {
         return Ok(PathBuf::from(e));
     }
-    if let Ok(o) = std::process::Command::new("bootctl").arg("--print-esp-path").output() {
-        if o.status.success() {
-            let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if !p.is_empty() {
-                return Ok(PathBuf::from(p));
-            }
+    if let Ok(o) = std::process::Command::new("bootctl")
+        .arg("--print-esp-path")
+        .output()
+        && o.status.success()
+    {
+        let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !p.is_empty() {
+            return Ok(PathBuf::from(p));
         }
     }
     for c in ["/efi", "/boot", "/boot/efi"] {
@@ -143,7 +174,12 @@ pub fn detect_esp(cfg: Option<&str>) -> Result<PathBuf, String> {
 fn os_id(os_release: &Path) -> String {
     std::fs::read_to_string(os_release)
         .ok()
-        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("ID=").map(|v| v.trim_matches(['"', '\'']).to_string())))
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                l.strip_prefix("ID=")
+                    .map(|v| v.trim_matches(['"', '\'']).to_string())
+            })
+        })
         .unwrap_or_else(|| "linux".into())
 }
 
@@ -170,7 +206,12 @@ fn microcode_files(mode: &str) -> Vec<PathBuf> {
         _ => {
             let vendor = std::fs::read_to_string("/proc/cpuinfo")
                 .ok()
-                .and_then(|c| c.lines().find_map(|l| l.strip_prefix("vendor_id").map(|v| v.trim_start_matches([' ', '\t', ':']).to_string())))
+                .and_then(|c| {
+                    c.lines().find_map(|l| {
+                        l.strip_prefix("vendor_id")
+                            .map(|v| v.trim_start_matches([' ', '\t', ':']).to_string())
+                    })
+                })
                 .unwrap_or_default();
             let p = match vendor.as_str() {
                 "GenuineIntel" => intel,
@@ -213,7 +254,10 @@ pub fn run(o: &RunOpts) -> Result<(), String> {
     if !o.kernels.is_empty() {
         kernels.retain(|k| o.kernels.iter().any(|w| *w == k.pkgbase || *w == k.kver));
         if kernels.is_empty() {
-            return Err(format!("no installed kernel matches {}", o.kernels.join(", ")));
+            return Err(format!(
+                "no installed kernel matches {}",
+                o.kernels.join(", ")
+            ));
         }
     }
     if kernels.is_empty() {
@@ -221,22 +265,38 @@ pub fn run(o: &RunOpts) -> Result<(), String> {
     }
     let mut jobs = Vec::new();
     for k in &kernels {
-        let base = fc.defaults.merge(fc.kernel.get(&k.pkgbase).unwrap_or(&Settings::default()));
-        jobs.push(Job { kernel: k.clone(), preset: None, suffix: String::new(), s: base.clone() });
+        let base = fc
+            .defaults
+            .merge(fc.kernel.get(&k.pkgbase).unwrap_or(&Settings::default()));
+        jobs.push(Job {
+            kernel: k.clone(),
+            preset: None,
+            suffix: String::new(),
+            s: base.clone(),
+        });
         for (name, p) in &fc.preset {
             if p.enabled == Some(false) {
                 continue;
             }
             let s = base.merge(&p.settings);
             let suffix = p.suffix.clone().unwrap_or_else(|| format!("-{name}"));
-            jobs.push(Job { kernel: k.clone(), preset: Some(name.clone()), suffix, s });
+            jobs.push(Job {
+                kernel: k.clone(),
+                preset: Some(name.clone()),
+                suffix,
+                s,
+            });
         }
     }
     let esp = detect_esp(fc.defaults.esp.as_deref());
     let mut failed = 0;
     for j in jobs {
         if let Err(e) = build_one(&j, esp.as_ref(), o) {
-            eprintln!("ukigen: {} ({}): {e}", j.kernel.pkgbase, j.preset.as_deref().unwrap_or("default"));
+            eprintln!(
+                "ukigen: {} ({}): {e}",
+                j.kernel.pkgbase,
+                j.preset.as_deref().unwrap_or("default")
+            );
             failed += 1;
         }
     }
@@ -250,7 +310,11 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
     let s = &j.s;
     let k = &j.kernel;
     let os_release = s.os_release.clone().map(PathBuf::from).unwrap_or_else(|| {
-        if Path::new("/etc/os-release").exists() { "/etc/os-release".into() } else { "/usr/lib/os-release".into() }
+        if Path::new("/etc/os-release").exists() {
+            "/etc/os-release".into()
+        } else {
+            "/usr/lib/os-release".into()
+        }
     });
     let name = s
         .name
@@ -268,7 +332,11 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
     };
 
     let efi_arch = ukify::guess_efi_arch().map_err(|e| e.msg)?;
-    let stub = s.stub.clone().map(PathBuf::from).unwrap_or_else(|| ukify::default_stub(&efi_arch, true));
+    let stub = s
+        .stub
+        .clone()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ukify::default_stub(&efi_arch, true));
     let stub_bytes = std::fs::read(&stub).map_err(|e| format!("stub {}: {e}", stub.display()))?;
     let ucode_section = memfind(&stub_bytes, b".ucode").is_some();
     let ucode = microcode_files(s.microcode.as_deref().unwrap_or("auto"));
@@ -280,8 +348,20 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
             if o.dry_run { "would build" } else { "building" },
             k.kver,
             output.display(),
-            if s.universal == Some(true) { ", universal" } else { "" },
-            if ucode.is_empty() { "none".to_string() } else { ucode.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("+") }
+            if s.universal == Some(true) {
+                ", universal"
+            } else {
+                ""
+            },
+            if ucode.is_empty() {
+                "none".to_string()
+            } else {
+                ucode
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            }
         );
     }
     if o.dry_run {
@@ -296,7 +376,8 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
             microcode = Some(ucode[0].clone());
         } else if ucode_section {
             let p = tmp.path().join("ucode.img");
-            std::fs::write(&p, concat_files(&ucode).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            std::fs::write(&p, concat_files(&ucode).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
             microcode = Some(p);
         } else {
             initrd_files.extend(ucode.iter().cloned()); // old stubs: early cpio in front
@@ -305,23 +386,35 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
     let mut initrd_mem = None;
     if initrd_mode == "builtin" {
         let flags = BuildFlags {
-            config_file: s.booster_config.clone().unwrap_or("/etc/booster.yaml".into()),
+            config_file: s
+                .booster_config
+                .clone()
+                .unwrap_or("/etc/booster.yaml".into()),
             kernel_version: k.kver.clone(),
             modules_dir: o.modules_root.join(&k.kver).to_string_lossy().into_owned(),
             universal: s.universal.unwrap_or(false),
             init_binary: s.init_binary.clone().unwrap_or_else(|| {
                 use ukigen_initrd::booster_cli::{DEFAULT_INIT, UKIGEN_INIT};
-                if Path::new(UKIGEN_INIT).exists() { UKIGEN_INIT.into() } else { DEFAULT_INIT.into() }
+                if Path::new(UKIGEN_INIT).exists() {
+                    UKIGEN_INIT.into()
+                } else {
+                    DEFAULT_INIT.into()
+                }
             }),
             ..Default::default()
         };
         if !Path::new(&flags.config_file).exists() {
-            return Err(format!("{} not found (needed for the builtin initramfs)", flags.config_file));
+            return Err(format!(
+                "{} not found (needed for the builtin initramfs)",
+                flags.config_file
+            ));
         }
         let mut gc = generator::read_config(&flags).map_err(|e| e.0)?;
         initrd_mem = Some(generator::generate(&mut gc, Vec::new()).map_err(|e| e.0)?);
     } else {
-        let p = initrd_mode.replace("{pkgbase}", &k.pkgbase).replace("{kver}", &k.kver);
+        let p = initrd_mode
+            .replace("{pkgbase}", &k.pkgbase)
+            .replace("{kver}", &k.kver);
         initrd_files.push(PathBuf::from(p));
     }
     for e in s.extra_initrd.iter().flatten() {
@@ -338,11 +431,17 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
     let cmdline = match s.cmdline.as_deref() {
         Some(c) => match c.strip_prefix('@') {
             Some(p) => Some(Content::File(p.into())),
-            None => Some(Content::Text(c.split_whitespace().collect::<Vec<_>>().join(" "))),
+            None => Some(Content::Text(
+                c.split_whitespace().collect::<Vec<_>>().join(" "),
+            )),
         },
         None => default_cmdline(),
     };
-    let splash = s.splash.clone().filter(|p| !p.is_empty()).map(PathBuf::from);
+    let splash = s
+        .splash
+        .clone()
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
     let mut c = ukify::Config {
         verb: "build".into(),
         linux: Some(k.vmlinuz.clone()),
@@ -374,11 +473,11 @@ pub fn hook_targets(stdin: &str) -> Option<Vec<String>> {
     let mut kvers = Vec::new();
     for line in stdin.lines() {
         let l = line.trim().trim_start_matches('/');
-        if let Some(rest) = l.strip_prefix("usr/lib/modules/") {
-            if let Some(kver) = rest.strip_suffix("/vmlinuz") {
-                kvers.push(kver.to_string());
-                continue;
-            }
+        if let Some(rest) = l.strip_prefix("usr/lib/modules/")
+            && let Some(kver) = rest.strip_suffix("/vmlinuz")
+        {
+            kvers.push(kver.to_string());
+            continue;
         }
         if !l.is_empty() {
             return None; // something global (firmware, microcode, config, ukigen) changed: rebuild all
@@ -392,13 +491,26 @@ pub fn remove(o: &RunOpts, stdin_targets: &str) -> Result<(), String> {
     let esp = detect_esp(fc.defaults.esp.as_deref())?;
     for line in stdin_targets.lines() {
         let l = line.trim().trim_start_matches('/');
-        let Some(kver) = l.strip_prefix("usr/lib/modules/").and_then(|r| r.strip_suffix("/vmlinuz")) else { continue };
-        let pkgbase = std::fs::read_to_string(o.modules_root.join(kver).join("pkgbase")).map(|s| s.trim().to_string()).unwrap_or(kver.to_string());
-        let s = fc.defaults.merge(fc.kernel.get(&pkgbase).unwrap_or(&Settings::default()));
+        let Some(kver) = l
+            .strip_prefix("usr/lib/modules/")
+            .and_then(|r| r.strip_suffix("/vmlinuz"))
+        else {
+            continue;
+        };
+        let pkgbase = std::fs::read_to_string(o.modules_root.join(kver).join("pkgbase"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or(kver.to_string());
+        let s = fc
+            .defaults
+            .merge(fc.kernel.get(&pkgbase).unwrap_or(&Settings::default()));
         let os_release = s.os_release.clone().unwrap_or("/etc/os-release".into());
         let dir = esp.join(s.output_dir.clone().unwrap_or("EFI/Linux".into()));
         let mut suffixes = vec![String::new()];
-        suffixes.extend(fc.preset.iter().map(|(n, p)| p.suffix.clone().unwrap_or(format!("-{n}"))));
+        suffixes.extend(
+            fc.preset
+                .iter()
+                .map(|(n, p)| p.suffix.clone().unwrap_or(format!("-{n}"))),
+        );
         for suffix in suffixes {
             let name = s
                 .name
@@ -428,7 +540,10 @@ mod tests {
 
     #[test]
     fn hook_target_parsing() {
-        assert_eq!(hook_targets("usr/lib/modules/6.1-arch1/vmlinuz\n"), Some(vec!["6.1-arch1".into()]));
+        assert_eq!(
+            hook_targets("usr/lib/modules/6.1-arch1/vmlinuz\n"),
+            Some(vec!["6.1-arch1".into()])
+        );
         assert_eq!(hook_targets("usr/lib/firmware/x.bin\n"), None);
     }
 

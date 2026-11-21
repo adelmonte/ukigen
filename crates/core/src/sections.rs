@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use ukigen_pe::Pe;
 
-pub const SBAT_HEADER: &str = "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md";
+pub const SBAT_HEADER: &str =
+    "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md";
 pub const STUB_SBAT: &str = "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\nuki,1,UKI,uki,1,https://uapi-group.org/specifications/specs/unified_kernel_image/\n";
 pub const ADDON_SBAT: &str = "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\nuki-addon,1,UKI Addon,addon,1,https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html\n";
 
@@ -14,7 +15,10 @@ pub fn merge_sbat(pes: &[(&Path, &[u8])], texts: &[String]) -> std::io::Result<S
     let mut lines: Vec<String> = Vec::new();
     for (path, data) in pes {
         let Ok(pe) = Pe::parse(data) else {
-            eprintln!("{} is not a valid PE file, not extracting SBAT section.", path.display());
+            eprintln!(
+                "{} is not a valid PE file, not extracting SBAT section.",
+                path.display()
+            );
             continue;
         };
         for s in pe.sections.iter().filter(|s| s.name == ".sbat") {
@@ -23,7 +27,10 @@ pub fn merge_sbat(pes: &[(&Path, &[u8])], texts: &[String]) -> std::io::Result<S
             let text = String::from_utf8_lossy(&raw[..end]);
             let split: Vec<&str> = text.lines().collect();
             if !split.first().is_some_and(|l| l.starts_with("sbat,")) {
-                eprintln!("{} does not contain a valid SBAT section, skipping.", path.display());
+                eprintln!(
+                    "{} does not contain a valid SBAT section, skipping.",
+                    path.display()
+                );
                 continue;
             }
             lines.extend(split[1..].iter().map(|s| s.to_string()));
@@ -51,7 +58,11 @@ pub fn merge_sbat(pes: &[(&Path, &[u8])], texts: &[String]) -> std::io::Result<S
 }
 
 fn parse_uuid(s: &str) -> Option<[u8; 16]> {
-    let hex: String = s.trim().trim_start_matches('{').trim_end_matches('}').replace('-', "");
+    let hex: String = s
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .replace('-', "");
     let hex = hex.strip_prefix("urn:uuid:").unwrap_or(&hex);
     if hex.len() != 32 {
         return None;
@@ -97,14 +108,21 @@ pub fn parse_hwid_dir(path: &Path) -> Result<Vec<u8>, String> {
     let mut devices: BTreeMap<(u32, String, String), BTreeSet<[u8; 16]>> = BTreeMap::new();
     for f in &files {
         let text = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
-        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", f.display()))?;
         for k in ["type", "name", "hwids"] {
             if v.get(k).is_none() {
-                return Err(format!("hwid description file \"{}\" does not contain \"{k}\"", f.display()));
+                return Err(format!(
+                    "hwid description file \"{}\" does not contain \"{k}\"",
+                    f.display()
+                ));
             }
         }
         if v.get("compatible").is_none() && v.get("fwid").is_none() {
-            return Err(format!("hwid description file \"{}\" must contain one of compatible,fwid", f.display()));
+            return Err(format!(
+                "hwid description file \"{}\" must contain one of compatible,fwid",
+                f.display()
+            ));
         }
         let devtype = match v["type"].as_str() {
             Some("devicetree") => DEVICE_TYPE_DEVICETREE,
@@ -112,7 +130,10 @@ pub fn parse_hwid_dir(path: &Path) -> Result<Vec<u8>, String> {
             other => return Err(format!("{}: unknown type {other:?}", f.display())),
         };
         let name = v["name"].as_str().unwrap_or_default().to_string();
-        for (k, kt) in [("compatible", DEVICE_TYPE_DEVICETREE), ("fwid", DEVICE_TYPE_UEFI_FW)] {
+        for (k, kt) in [
+            ("compatible", DEVICE_TYPE_DEVICETREE),
+            ("fwid", DEVICE_TYPE_UEFI_FW),
+        ] {
             let Some(val) = v.get(k) else { continue };
             if kt != devtype {
                 return Err(format!(
@@ -129,7 +150,10 @@ pub fn parse_hwid_dir(path: &Path) -> Result<Vec<u8>, String> {
             }
             let set = devices.entry(key).or_default();
             for h in v["hwids"].as_array().into_iter().flatten() {
-                let u = h.as_str().and_then(parse_uuid).ok_or_else(|| format!("{}: bad hwid {h}", f.display()))?;
+                let u = h
+                    .as_str()
+                    .and_then(parse_uuid)
+                    .ok_or_else(|| format!("{}: bad hwid {h}", f.display()))?;
                 set.insert(u);
             }
         }
@@ -161,14 +185,20 @@ pub fn parse_hwid_dir(path: &Path) -> Result<Vec<u8>, String> {
 
 pub fn parse_efifw_dir(path: &Path) -> Result<Vec<u8>, String> {
     if !path.is_dir() {
-        return Err(format!("{} is not a directory or it does not exist", path.display()));
+        return Err(format!(
+            "{} is not a directory or it does not exist",
+            path.display()
+        ));
     }
     let entries: Vec<_> = std::fs::read_dir(path)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
         .collect();
     if entries.len() != 1 {
-        return Err(format!("{} must contain exactly one firmware image file", path.display()));
+        return Err(format!(
+            "{} must contain exactly one firmware image file",
+            path.display()
+        ));
     }
     let fw = entries[0].path();
     let payload = std::fs::read(&fw).map_err(|e| format!("{}: {e}", fw.display()))?;
@@ -176,7 +206,10 @@ pub fn parse_efifw_dir(path: &Path) -> Result<Vec<u8>, String> {
         return Err(format!("{} is a zero byte file!", fw.display()));
     }
     let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let mut fwid = abs.file_name().map(|n| n.as_encoded_bytes().to_vec()).unwrap_or_default();
+    let mut fwid = abs
+        .file_name()
+        .map(|n| n.as_encoded_bytes().to_vec())
+        .unwrap_or_default();
     fwid.push(0);
     let mut out = Vec::with_capacity(16 + fwid.len() + payload.len());
     for v in [0xFEEDDEADu32, 16, fwid.len() as u32, payload.len() as u32] {
@@ -202,6 +235,9 @@ mod tests {
     #[test]
     fn uuid_le() {
         let u = parse_uuid("00112233-4455-6677-8899-aabbccddeeff").unwrap();
-        assert_eq!(bytes_le(&u)[..8], [0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66]);
+        assert_eq!(
+            bytes_le(&u)[..8],
+            [0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66]
+        );
     }
 }

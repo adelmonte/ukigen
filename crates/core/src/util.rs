@@ -10,7 +10,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 fn unique_suffix() -> String {
-    format!("{}.{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "{}.{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// Write `path` atomically: temp file in the same directory, optional fsync, rename.
@@ -22,10 +26,20 @@ where
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let name = path.file_name().ok_or_else(|| io::Error::other("output path has no file name"))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), unique_suffix()));
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("output path has no file name"))?;
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        unique_suffix()
+    ));
     let res = (|| {
-        let file = OpenOptions::new().write(true).create_new(true).mode(0o666).open(&tmp)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o666)
+            .open(&tmp)?;
         let mut w = BufWriter::with_capacity(1 << 20, file);
         f(&mut w)?;
         let file = w.into_inner().map_err(|e| e.into_error())?;
@@ -34,10 +48,8 @@ where
         }
         drop(file);
         fs::rename(&tmp, path)?;
-        if durable {
-            if let Ok(d) = File::open(&dir) {
-                let _ = d.sync_all();
-            }
+        if durable && let Ok(d) = File::open(&dir) {
+            let _ = d.sync_all();
         }
         Ok(())
     })();
@@ -67,7 +79,9 @@ pub struct TempDir(PathBuf);
 
 impl TempDir {
     pub fn new() -> io::Result<TempDir> {
-        let base = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| "/tmp".into());
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/tmp".into());
         let p = base.join(format!("ukigen.{}", unique_suffix()));
         fs::DirBuilder::new().mode(0o700).create(&p)?;
         Ok(TempDir(p))
@@ -90,13 +104,20 @@ pub fn which(name: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(name)).filter(|p| p.exists());
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| {
-        p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-    })
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| {
+            p.metadata()
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
 }
 
 fn quote(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c)) {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c))
+    {
         s.to_string()
     } else {
         format!("'{}'", s.replace('\'', "'\"'\"'"))

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cpio::{self, Reader};
 use crate::generator::{self, BuildFlags};
-use crate::{compress, log, strerror, Error};
+use crate::{Error, compress, log, strerror};
 
 pub const DEFAULT_INIT: &str = "/usr/lib/booster/init";
 pub const UKIGEN_INIT: &str = "/usr/lib/ukigen/init";
@@ -78,7 +78,15 @@ fn localtime_prefix() -> String {
         let t = time(std::ptr::null_mut());
         localtime_r(&t, &mut tm);
     }
-    format!("{:04}/{:02}/{:02} {:02}:{:02}:{:02}", tm.year + 1900, tm.mon + 1, tm.mday, tm.hour, tm.min, tm.sec)
+    format!(
+        "{:04}/{:02}/{:02} {:02}:{:02}:{:02}",
+        tm.year + 1900,
+        tm.mon + 1,
+        tm.mday,
+        tm.hour,
+        tm.min,
+        tm.sec
+    )
 }
 
 /// Like Go's log.Fatal.
@@ -101,7 +109,11 @@ fn run(args: &[String]) -> Result<i32, CliErr> {
     let mut verbose = false;
     let mut command: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
-    let mut b = BuildFlags { init_binary: String::new(), config_file: "/etc/booster.yaml".into(), ..Default::default() };
+    let mut b = BuildFlags {
+        init_binary: String::new(),
+        config_file: "/etc/booster.yaml".into(),
+        ..Default::default()
+    };
     let mut init_explicit = false;
     let mut i = 0;
     let mut only_pos = false;
@@ -111,7 +123,9 @@ fn run(args: &[String]) -> Result<i32, CliErr> {
         if only_pos || a == "-" || !a.starts_with('-') {
             if command.is_none() {
                 if !["build", "cat", "ls", "unpack"].contains(&a.as_str()) {
-                    return Err(CliErr(format!("Unknown command `{a}'. Please specify one command of: build, cat, ls or unpack")));
+                    return Err(CliErr(format!(
+                        "Unknown command `{a}'. Please specify one command of: build, cat, ls or unpack"
+                    )));
                 }
                 command = Some(a);
             } else {
@@ -176,21 +190,25 @@ fn run(args: &[String]) -> Result<i32, CliErr> {
                 "strip" if is_build => b.strip = true,
                 "crypttab" if is_build => b.crypttab = value("crypttab")?,
                 _ => {
-                    let shown = if name.len() == 1 { name.clone() } else { name.clone() };
-                    return Err(CliErr(format!("unknown flag `{shown}'")));
+                    return Err(CliErr(format!("unknown flag `{name}'")));
                 }
             }
         }
     }
     log::set_verbose(verbose);
     let Some(cmd) = command else {
-        return Err(CliErr("Please specify one command of: build, cat, ls or unpack".into()));
+        return Err(CliErr(
+            "Please specify one command of: build, cat, ls or unpack".into(),
+        ));
     };
     let need = |names: &[&str]| -> Result<(), CliErr> {
         if positional.len() < names.len() {
             let missing = &names[positional.len()..];
             if missing.len() == 1 {
-                return Err(CliErr(format!("the required argument `{}` was not provided", missing[0])));
+                return Err(CliErr(format!(
+                    "the required argument `{}` was not provided",
+                    missing[0]
+                )));
             }
             let list: Vec<String> = missing.iter().map(|m| format!("`{m}`")).collect();
             return Err(CliErr(format!(
@@ -206,11 +224,12 @@ fn run(args: &[String]) -> Result<i32, CliErr> {
             need(&["output"])?;
             b.output = positional[0].clone();
             if !init_explicit {
-                b.init_binary = if Path::new(DEFAULT_INIT).exists() || !Path::new(UKIGEN_INIT).exists() {
-                    DEFAULT_INIT.into()
-                } else {
-                    UKIGEN_INIT.into()
-                };
+                b.init_binary =
+                    if Path::new(DEFAULT_INIT).exists() || !Path::new(UKIGEN_INIT).exists() {
+                        DEFAULT_INIT.into()
+                    } else {
+                        UKIGEN_INIT.into()
+                    };
             }
             raise_nofile_limit();
             generator::read_config(&b).and_then(|mut c| generator::generate_to_file(&mut c))
@@ -257,7 +276,8 @@ fn raise_nofile_limit() {
 }
 
 fn open(image: &str) -> Result<Reader<Box<dyn std::io::Read>>, Error> {
-    let r = compress::open_image(Path::new(image)).map_err(|e| Error::msg(format!("open {image}: {}", strerror(&e))))?;
+    let r = compress::open_image(Path::new(image))
+        .map_err(|e| Error::msg(format!("open {image}: {}", strerror(&e))))?;
     Ok(Reader::new(r))
 }
 
@@ -272,9 +292,11 @@ fn run_ls(image: &str) -> Result<(), Error> {
                 let t = r.read_data()?;
                 writeln!(out, "{} -> {}", h.name, String::from_utf8_lossy(&t))?
             }
-            cpio::TYPE_SOCKET | cpio::TYPE_BLOCK | cpio::TYPE_CHAR | cpio::TYPE_FIFO | cpio::TYPE_REG => {
-                writeln!(out, "{}", h.name)?
-            }
+            cpio::TYPE_SOCKET
+            | cpio::TYPE_BLOCK
+            | cpio::TYPE_CHAR
+            | cpio::TYPE_FIFO
+            | cpio::TYPE_REG => writeln!(out, "{}", h.name)?,
             m => log::warning(&format!("Unknown mode for file {}: {:#o}", h.name, m)),
         }
     }
@@ -302,23 +324,33 @@ fn safe_join(base: &Path, name: &str) -> Result<PathBuf, Error> {
 }
 
 fn ensure_dir_no_symlink(base: &Path, target: &Path) -> Result<(), Error> {
-    let rel = target.strip_prefix(base).map_err(|_| Error::msg(format!("path escapes unpack root: {}", target.display())))?;
+    let rel = target
+        .strip_prefix(base)
+        .map_err(|_| Error::msg(format!("path escapes unpack root: {}", target.display())))?;
     let mut cur = base.to_path_buf();
     for part in rel.components() {
         cur.push(part);
         match std::fs::symlink_metadata(&cur) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if let Err(e) = std::fs::create_dir(&cur) {
-                    if e.kind() != std::io::ErrorKind::AlreadyExists {
-                        return Err(e.into());
-                    }
+                if let Err(e) = std::fs::create_dir(&cur)
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(e.into());
                 }
             }
             Err(e) => return Err(e.into()),
             Ok(m) if m.file_type().is_symlink() => {
-                return Err(Error::msg(format!("refusing symlink in unpack path: {}", cur.display())));
+                return Err(Error::msg(format!(
+                    "refusing symlink in unpack path: {}",
+                    cur.display()
+                )));
             }
-            Ok(m) if !m.is_dir() => return Err(Error::msg(format!("path component is not a directory: {}", cur.display()))),
+            Ok(m) if !m.is_dir() => {
+                return Err(Error::msg(format!(
+                    "path component is not a directory: {}",
+                    cur.display()
+                )));
+            }
             Ok(_) => {}
         }
     }
@@ -327,7 +359,10 @@ fn ensure_dir_no_symlink(base: &Path, target: &Path) -> Result<(), Error> {
 
 fn ensure_not_symlink(p: &Path) -> Result<(), Error> {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.file_type().is_symlink() => Err(Error::msg(format!("refusing to write via symlink path: {}", p.display()))),
+        Ok(m) if m.file_type().is_symlink() => Err(Error::msg(format!(
+            "refusing to write via symlink path: {}",
+            p.display()
+        ))),
         _ => Ok(()),
     }
 }
@@ -341,16 +376,17 @@ fn run_unpack(image: &str, out_dir: &str) -> Result<(), Error> {
         match h.mode & cpio::TYPE_MASK {
             cpio::TYPE_DIR => {
                 ensure_not_symlink(&out)?;
-                if let Err(e) = std::fs::create_dir(&out) {
-                    if e.kind() != std::io::ErrorKind::AlreadyExists {
-                        return Err(e.into());
-                    }
+                if let Err(e) = std::fs::create_dir(&out)
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(e.into());
                 }
             }
             cpio::TYPE_SYMLINK => {
                 let t = r.read_data()?;
-                std::os::unix::fs::symlink(String::from_utf8_lossy(&t).as_ref(), &out)
-                    .map_err(|e| Error::msg(format!("symlink {}: {}", out.display(), strerror(&e))))?;
+                std::os::unix::fs::symlink(String::from_utf8_lossy(&t).as_ref(), &out).map_err(
+                    |e| Error::msg(format!("symlink {}: {}", out.display(), strerror(&e))),
+                )?;
             }
             cpio::TYPE_SOCKET | cpio::TYPE_BLOCK | cpio::TYPE_CHAR | cpio::TYPE_FIFO => {
                 ensure_not_symlink(&out)?;

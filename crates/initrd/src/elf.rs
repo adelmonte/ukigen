@@ -41,15 +41,31 @@ impl<'a> Elf<'a> {
             Some(2) => false,
             _ => return Err("cannot open ELF file: unknown ELF data encoding".into()),
         };
-        let mut e = Elf { data, ty: 0, is64, le, sections: Vec::new(), shstrndx: 0 };
+        let mut e = Elf {
+            data,
+            ty: 0,
+            is64,
+            le,
+            sections: Vec::new(),
+            shstrndx: 0,
+        };
         e.ty = e.u16(16).ok_or_else(err)?;
         let (shoff, shentsize, shnum, shstrndx) = if is64 {
             (e.u64(0x28), e.u16(0x3a), e.u16(0x3c), e.u16(0x3e))
         } else {
-            (e.u32(0x20).map(u64::from), e.u16(0x2e), e.u16(0x30), e.u16(0x32))
+            (
+                e.u32(0x20).map(u64::from),
+                e.u16(0x2e),
+                e.u16(0x30),
+                e.u16(0x32),
+            )
         };
-        let (shoff, shentsize, shnum, shstrndx) =
-            (shoff.ok_or_else(err)?, shentsize.ok_or_else(err)? as u64, shnum.ok_or_else(err)? as u64, shstrndx.ok_or_else(err)?);
+        let (shoff, shentsize, shnum, shstrndx) = (
+            shoff.ok_or_else(err)?,
+            shentsize.ok_or_else(err)? as u64,
+            shnum.ok_or_else(err)? as u64,
+            shstrndx.ok_or_else(err)?,
+        );
         for i in 0..shnum {
             let o = (shoff + i * shentsize) as usize;
             let sh = if is64 {
@@ -80,15 +96,27 @@ impl<'a> Elf<'a> {
 
     fn u16(&self, o: usize) -> Option<u16> {
         let b: [u8; 2] = self.data.get(o..o + 2)?.try_into().ok()?;
-        Some(if self.le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+        Some(if self.le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
     }
     fn u32(&self, o: usize) -> Option<u32> {
         let b: [u8; 4] = self.data.get(o..o + 4)?.try_into().ok()?;
-        Some(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Some(if self.le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     }
     fn u64(&self, o: usize) -> Option<u64> {
         let b: [u8; 8] = self.data.get(o..o + 8)?.try_into().ok()?;
-        Some(if self.le { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) })
+        Some(if self.le {
+            u64::from_le_bytes(b)
+        } else {
+            u64::from_be_bytes(b)
+        })
     }
 
     fn sec_data(&self, s: &Shdr) -> &'a [u8] {
@@ -119,19 +147,37 @@ impl<'a> Elf<'a> {
     pub fn needed(&self) -> Vec<String> {
         let mut out = Vec::new();
         for s in self.sections.iter().filter(|s| s.ty == SHT_DYNAMIC) {
-            let Some(strsec) = self.sections.get(s.link as usize) else { continue };
+            let Some(strsec) = self.sections.get(s.link as usize) else {
+                continue;
+            };
             let strs = self.sec_data(strsec);
             let d = self.sec_data(s);
             let ent = if self.is64 { 16 } else { 8 };
             let mut i = 0;
             while i + ent <= d.len() {
                 let (tag, val) = if self.is64 {
-                    let t = if self.le { u64::from_le_bytes(d[i..i + 8].try_into().unwrap()) } else { u64::from_be_bytes(d[i..i + 8].try_into().unwrap()) };
-                    let v = if self.le { u64::from_le_bytes(d[i + 8..i + 16].try_into().unwrap()) } else { u64::from_be_bytes(d[i + 8..i + 16].try_into().unwrap()) };
+                    let t = if self.le {
+                        u64::from_le_bytes(d[i..i + 8].try_into().unwrap())
+                    } else {
+                        u64::from_be_bytes(d[i..i + 8].try_into().unwrap())
+                    };
+                    let v = if self.le {
+                        u64::from_le_bytes(d[i + 8..i + 16].try_into().unwrap())
+                    } else {
+                        u64::from_be_bytes(d[i + 8..i + 16].try_into().unwrap())
+                    };
                     (t, v)
                 } else {
-                    let t = if self.le { u32::from_le_bytes(d[i..i + 4].try_into().unwrap()) } else { u32::from_be_bytes(d[i..i + 4].try_into().unwrap()) };
-                    let v = if self.le { u32::from_le_bytes(d[i + 4..i + 8].try_into().unwrap()) } else { u32::from_be_bytes(d[i + 4..i + 8].try_into().unwrap()) };
+                    let t = if self.le {
+                        u32::from_le_bytes(d[i..i + 4].try_into().unwrap())
+                    } else {
+                        u32::from_be_bytes(d[i..i + 4].try_into().unwrap())
+                    };
+                    let v = if self.le {
+                        u32::from_le_bytes(d[i + 4..i + 8].try_into().unwrap())
+                    } else {
+                        u32::from_be_bytes(d[i + 4..i + 8].try_into().unwrap())
+                    };
                     (t as u64, v as u64)
                 };
                 if tag == 0 {
@@ -165,4 +211,3 @@ impl<'a> Elf<'a> {
             .unwrap_or_default()
     }
 }
-

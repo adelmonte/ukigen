@@ -21,8 +21,14 @@ pub enum PeError {
     SignedStub,
     #[error("Not enough header space to add section {0}.")]
     NoHeaderSpace(String),
-    #[error("Not enough space in existing section {name} to append new data (need {need}, have {have})")]
-    NoSectionSpace { name: String, need: usize, have: usize },
+    #[error(
+        "Not enough space in existing section {name} to append new data (need {need}, have {have})"
+    )]
+    NoSectionSpace {
+        name: String,
+        need: usize,
+        have: usize,
+    },
     #[error("Bad section name: {0:?}")]
     BadName(String),
 }
@@ -120,7 +126,9 @@ impl Pe {
         let mut sections = Vec::with_capacity(nsec);
         for i in 0..nsec {
             let h = section_table + i * SECTION_HEADER_SIZE;
-            let raw = d.get(h..h + 8).ok_or(PeError::Format("truncated section table"))?;
+            let raw = d
+                .get(h..h + 8)
+                .ok_or(PeError::Format("truncated section table"))?;
             let end = raw.iter().position(|&b| b == 0).unwrap_or(8);
             sections.push(Section {
                 name: String::from_utf8_lossy(&raw[..end]).into_owned(),
@@ -216,7 +224,10 @@ pub struct NewSection<'a> {
 
 impl<'a> NewSection<'a> {
     pub fn new(name: impl Into<String>, data: Data<'a>) -> Self {
-        NewSection { name: name.into(), data }
+        NewSection {
+            name: name.into(),
+            data,
+        }
     }
 }
 
@@ -266,9 +277,7 @@ impl Image<'_> {
 }
 
 pub fn check_section_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > 8
-        || !name.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+    if name.is_empty() || name.len() > 8 || !name.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
     {
         return Err(PeError::BadName(name.to_string()));
     }
@@ -338,12 +347,11 @@ pub fn add_sections<'a>(
     wr32(&mut head, pe.opt + 60, soh as u32);
     let mut pe = Pe::parse(&head)?;
 
-    if !allow_signed {
-        if let Some((_, rva, _)) = pe.data_dir(&head, DIR_SECURITY) {
-            if rva != 0 {
-                return Err(PeError::SignedStub);
-            }
-        }
+    if !allow_signed
+        && let Some((_, rva, _)) = pe.data_dir(&head, DIR_SECURITY)
+        && rva != 0
+    {
+        return Err(PeError::SignedStub);
     }
 
     let n_original = pe.sections.len();
@@ -354,7 +362,10 @@ pub fn add_sections<'a>(
 
     for sec in sections {
         check_section_name(&sec.name)?;
-        let last = pe.sections.last().ok_or(PeError::Format("stub has no sections"))?;
+        let last = pe
+            .sections
+            .last()
+            .ok_or(PeError::Format("stub has no sections"))?;
         let offset = last.header_offset + SECTION_HEADER_SIZE;
         // ukify checks for one header beyond the one being added.
         if offset + SECTION_HEADER_SIZE > soh {
@@ -363,15 +374,18 @@ pub fn add_sections<'a>(
         let data_len = sec.data.as_slice().len();
         let ptr = round_up(len, fa);
         let rawsz = round_up(data_len, fa);
-        let va = round_up(last.virtual_address as usize + last.virtual_size as usize, sa);
+        let va = round_up(
+            last.virtual_address as usize + last.virtual_size as usize,
+            sa,
+        );
         let mut ch = SCN_MEM_READ;
         if sec.name == ".linux" {
             ch |= SCN_CNT_CODE;
-            if let Ok(inner) = Pe::parse(sec.data.as_slice()) {
-                if inner.dll_characteristics & DLLCHAR_NX_COMPAT == 0 {
-                    let dc = rd16(&head, pe.opt + 70)? & !DLLCHAR_NX_COMPAT;
-                    wr16(&mut head, pe.opt + 70, dc);
-                }
+            if let Ok(inner) = Pe::parse(sec.data.as_slice())
+                && inner.dll_characteristics & DLLCHAR_NX_COMPAT == 0
+            {
+                let dc = rd16(&head, pe.opt + 70)? & !DLLCHAR_NX_COMPAT;
+                wr16(&mut head, pe.opt + 70, dc);
             }
         } else {
             ch |= SCN_CNT_INITIALIZED_DATA;
@@ -385,7 +399,11 @@ pub fn add_sections<'a>(
             let s = &mut pe.sections[i];
             let have = s.size_of_raw_data as usize;
             if data_len > have {
-                return Err(PeError::NoSectionSpace { name: sec.name, need: data_len, have });
+                return Err(PeError::NoSectionSpace {
+                    name: sec.name,
+                    need: data_len,
+                    have,
+                });
             }
             let p = s.pointer_to_raw_data as usize;
             head[p..p + data_len].copy_from_slice(sec.data.as_slice());
@@ -430,7 +448,10 @@ pub fn add_sections<'a>(
 
     wr32(&mut head, pe.checksum_offset(), 0);
     let last = pe.sections.last().ok_or(PeError::Format("no sections"))?;
-    let soi = round_up(last.virtual_address as usize + last.virtual_size as usize, sa);
+    let soi = round_up(
+        last.virtual_address as usize + last.virtual_size as usize,
+        sa,
+    );
     wr32(&mut head, pe.opt + 56, soi as u32);
 
     Ok(Image { head, tail, len })
@@ -533,15 +554,23 @@ mod tests {
         let pe = Pe::parse(&d).unwrap();
         let h = pe.sections[0].header_offset;
         d[h..h + 8].copy_from_slice(b".sbat\0\0\0");
-        let out = add_sections(&d, vec![NewSection::new(".sbat", Data::Borrowed(b"sbat,1"))], false)
-            .unwrap()
-            .to_vec();
+        let out = add_sections(
+            &d,
+            vec![NewSection::new(".sbat", Data::Borrowed(b"sbat,1"))],
+            false,
+        )
+        .unwrap()
+        .to_vec();
         let pe = Pe::parse(&out).unwrap();
         assert_eq!(pe.sections.len(), 1);
         assert_eq!(pe.section_data(&out, &pe.sections[0]), b"sbat,1");
         let too_big = vec![b'x'; 0x201];
         assert!(matches!(
-            add_sections(&d, vec![NewSection::new(".sbat", Data::Owned(too_big))], false),
+            add_sections(
+                &d,
+                vec![NewSection::new(".sbat", Data::Owned(too_big))],
+                false
+            ),
             Err(PeError::NoSectionSpace { .. })
         ));
     }
@@ -552,7 +581,10 @@ mod tests {
         let pe = Pe::parse(&d).unwrap();
         let (o, _, _) = pe.data_dir(&d, DIR_SECURITY).unwrap();
         wr32(&mut d, o, 0x400);
-        assert!(matches!(add_sections(&d, vec![], false), Err(PeError::SignedStub)));
+        assert!(matches!(
+            add_sections(&d, vec![], false),
+            Err(PeError::SignedStub)
+        ));
     }
 
     #[test]
@@ -561,12 +593,19 @@ mod tests {
         let mut kernel = tiny_pe();
         let pe = Pe::parse(&kernel).unwrap();
         wr16(&mut kernel, pe.opt + 70, 0);
-        let out = add_sections(&d, vec![NewSection::new(".linux", Data::Owned(kernel))], false)
-            .unwrap()
-            .to_vec();
+        let out = add_sections(
+            &d,
+            vec![NewSection::new(".linux", Data::Owned(kernel))],
+            false,
+        )
+        .unwrap()
+        .to_vec();
         let pe = Pe::parse(&out).unwrap();
         assert_eq!(pe.dll_characteristics & DLLCHAR_NX_COMPAT, 0);
-        assert_eq!(pe.section(".linux").unwrap().characteristics, SCN_MEM_READ | SCN_CNT_CODE);
+        assert_eq!(
+            pe.section(".linux").unwrap().characteristics,
+            SCN_MEM_READ | SCN_CNT_CODE
+        );
     }
 
     #[test]
@@ -575,7 +614,10 @@ mod tests {
         let many: Vec<_> = (0..20)
             .map(|i| NewSection::new(format!(".s{i}"), Data::Owned(vec![1])))
             .collect();
-        assert!(matches!(add_sections(&d, many, false), Err(PeError::NoHeaderSpace(_))));
+        assert!(matches!(
+            add_sections(&d, many, false),
+            Err(PeError::NoHeaderSpace(_))
+        ));
     }
 
     #[test]

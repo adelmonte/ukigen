@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::Error;
 use crate::elf::Elf;
 use crate::glob;
 use crate::log::{debug, warning};
-use crate::Error;
 
 pub type Set = HashSet<String>;
 
@@ -25,23 +25,27 @@ pub struct Bimap {
 
 impl Bimap {
     pub fn add(&mut self, key: &str, value: &str, aliases: &[String]) -> Result<(), String> {
-        if let Some(v) = self.forward.get(key) {
-            if v != value {
-                return Err(format!("key {key} maps to multiple values ({v},{value})"));
-            }
+        if let Some(v) = self.forward.get(key)
+            && v != value
+        {
+            return Err(format!("key {key} maps to multiple values ({v},{value})"));
         }
         self.forward.insert(key.to_string(), value.to_string());
-        if let Some(k) = self.reverse.get(value) {
-            if k != key {
-                return Err(format!("multiple keys ({k},{key}) map to the same value {value}"));
-            }
+        if let Some(k) = self.reverse.get(value)
+            && k != key
+        {
+            return Err(format!(
+                "multiple keys ({k},{key}) map to the same value {value}"
+            ));
         }
         self.reverse.insert(value.to_string(), key.to_string());
         for a in aliases {
-            if let Some(k) = self.reverse.get(a) {
-                if k != key {
-                    return Err(format!("multiple keys ({k},{key}) map to the same alias {a}"));
-                }
+            if let Some(k) = self.reverse.get(a)
+                && k != key
+            {
+                return Err(format!(
+                    "multiple keys ({k},{key}) map to the same alias {a}"
+                ));
             }
             self.reverse.insert(a.clone(), key.to_string());
         }
@@ -74,7 +78,12 @@ pub struct HostInfo {
 }
 
 impl Kmod {
-    pub fn new(universal: bool, kernel_version: &str, modules_dir: &Path, host: HostInfo) -> Result<Kmod, Error> {
+    pub fn new(
+        universal: bool,
+        kernel_version: &str,
+        modules_dir: &Path,
+        host: HostInfo,
+    ) -> Result<Kmod, Error> {
         let mut k = Kmod {
             universal,
             kernel_version: kernel_version.to_string(),
@@ -105,7 +114,12 @@ impl Kmod {
         }
     }
 
-    pub fn activate_modules<S: AsRef<str>>(&mut self, filter: bool, fail_if_missing: bool, mods: &[S]) -> Result<(), Error> {
+    pub fn activate_modules<S: AsRef<str>>(
+        &mut self,
+        filter: bool,
+        fail_if_missing: bool,
+        mods: &[S],
+    ) -> Result<(), Error> {
         let filter = filter && !self.universal;
         for m in mods {
             let mut m = m.as_ref().trim();
@@ -196,7 +210,10 @@ impl Kmod {
                     if !self.universal && !self.host_modules.contains(x) {
                         continue;
                     }
-                    self.post_dependencies.entry(name.clone()).or_default().push(x.clone());
+                    self.post_dependencies
+                        .entry(name.clone())
+                        .or_default()
+                        .push(x.clone());
                     to_visit.push_back(x.clone());
                 }
             }
@@ -208,9 +225,16 @@ impl Kmod {
         let p = self.host_modules_dir.join("modules.alias");
         let text = std::fs::read_to_string(&p).map_err(|e| Error::io(&p, e))?;
         for line in text.lines() {
-            let Some(line) = line.strip_prefix("alias ") else { continue };
-            let idx = line.rfind(' ').ok_or_else(|| Error::msg(format!("modules.alias line has no space: {line:?}")))?;
-            self.aliases.push(Alias { pattern: normalize(&line[..idx]), module: normalize(&line[idx + 1..]) });
+            let Some(line) = line.strip_prefix("alias ") else {
+                continue;
+            };
+            let idx = line
+                .rfind(' ')
+                .ok_or_else(|| Error::msg(format!("modules.alias line has no space: {line:?}")))?;
+            self.aliases.push(Alias {
+                pattern: normalize(&line[..idx]),
+                module: normalize(&line[idx + 1..]),
+            });
         }
         Ok(())
     }
@@ -239,9 +263,17 @@ impl Kmod {
                     continue;
                 }
                 let mod_name = normalize(parts[0]);
-                let rel = path.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+                let rel = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
                 let aliases = if parts.len() == 3 {
-                    vec![rel.strip_suffix(&format!(".{}", parts[2])).unwrap().to_string()]
+                    vec![
+                        rel.strip_suffix(&format!(".{}", parts[2]))
+                            .unwrap()
+                            .to_string(),
+                    ]
                 } else {
                     vec![]
                 };
@@ -280,21 +312,23 @@ impl Kmod {
         let text = std::fs::read_to_string(&p).map_err(|e| Error::io(&p, e))?;
         let mut out = HashMap::new();
         for line in text.lines() {
-            let idx = line.find(':').ok_or_else(|| Error::msg(format!("Cannot parse a line from modules.dep file: {line}")))?;
+            let idx = line.find(':').ok_or_else(|| {
+                Error::msg(format!("Cannot parse a line from modules.dep file: {line}"))
+            })?;
             let ko = &line[..idx];
-            let name = self
-                .name_to_path
-                .reverse
-                .get(ko)
-                .ok_or_else(|| Error::msg(format!("modules.dep: unable to resolve module name for {ko}")))?;
+            let name = self.name_to_path.reverse.get(ko).ok_or_else(|| {
+                Error::msg(format!(
+                    "modules.dep: unable to resolve module name for {ko}"
+                ))
+            })?;
             if idx != line.len() - 1 {
                 let mut deps = Vec::new();
                 for d in line[idx + 2..].split(' ') {
-                    let m = self
-                        .name_to_path
-                        .reverse
-                        .get(d)
-                        .ok_or_else(|| Error::msg(format!("modules.dep: unable to resolve module name for {d}")))?;
+                    let m = self.name_to_path.reverse.get(d).ok_or_else(|| {
+                        Error::msg(format!(
+                            "modules.dep: unable to resolve module name for {d}"
+                        ))
+                    })?;
                     deps.push(m.clone());
                 }
                 out.insert(name.clone(), deps);
@@ -316,7 +350,9 @@ impl Kmod {
     }
 
     #[allow(clippy::type_complexity)]
-    fn read_modules_softdep(&self) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>), Error> {
+    fn read_modules_softdep(
+        &self,
+    ) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>), Error> {
         let p = self.host_modules_dir.join("modules.softdep");
         let text = std::fs::read_to_string(&p).map_err(|e| Error::io(&p, e))?;
         let mut pre: HashMap<String, Vec<String>> = HashMap::new();
@@ -330,7 +366,10 @@ impl Kmod {
                 return Err(Error::msg(format!("Invalid softdep line: {line}")));
             }
             let Some(modname) = parts.get(1).and_then(|m| self.resolve_modname(m)) else {
-                return Err(Error::msg(format!("unable to resolve modname {}", parts.get(1).unwrap_or(&""))));
+                return Err(Error::msg(format!(
+                    "unable to resolve modname {}",
+                    parts.get(1).unwrap_or(&"")
+                )));
             };
             let (mut is_pre, mut is_post) = (true, false);
             for d in &parts[2..] {
@@ -380,7 +419,12 @@ impl Kmod {
             }
             uniq.extend(m.into_iter().cloned());
         }
-        uniq.extend(filtered.iter().filter(|a| a.pattern.starts_with("crypto_")).cloned());
+        uniq.extend(
+            filtered
+                .iter()
+                .filter(|a| a.pattern.starts_with("crypto_"))
+                .cloned(),
+        );
         for m in ["mmc_block", "uas"] {
             if !self.required.contains(m) {
                 continue;
@@ -396,7 +440,11 @@ impl Kmod {
     }
 
     pub fn select_non_builtin<S: AsRef<str>>(&self, mods: &[S]) -> Vec<String> {
-        mods.iter().map(|m| m.as_ref()).filter(|m| !self.builtin.contains(*m)).map(String::from).collect()
+        mods.iter()
+            .map(|m| m.as_ref())
+            .filter(|m| !self.builtin.contains(*m))
+            .map(String::from)
+            .collect()
     }
 
     pub fn filter_modprobe_for_required(&mut self) {
@@ -410,12 +458,20 @@ impl Kmod {
         let data = std::fs::read(&p).map_err(|e| Error::io(&p, e))?;
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for entry in data.split(|&b| b == 0) {
-            let Ok(s) = std::str::from_utf8(entry) else { continue };
-            let Some(i) = s.find(".firmware=") else { continue };
+            let Ok(s) = std::str::from_utf8(entry) else {
+                continue;
+            };
+            let Some(i) = s.find(".firmware=") else {
+                continue;
+            };
             let name = &s[..i];
             // regex `(\w*?).firmware=`: the captured name is the \w-suffix before the dot
-            let start = name.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |p| p + 1);
-            out.entry(name[start..].to_string()).or_default().push(s[i + 10..].to_string());
+            let start = name
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map_or(0, |p| p + 1);
+            out.entry(name[start..].to_string())
+                .or_default()
+                .push(s[i + 10..].to_string());
         }
         Ok(out)
     }
@@ -428,32 +484,49 @@ impl Kmod {
             .get(name)
             .ok_or_else(|| Error::msg(format!("unable to find module file for {name}")))?;
         let path = self.host_modules_dir.join(p);
-        let raw = std::fs::read(&path).map_err(|e| Error::msg(format!("{}: {}", path.display(), crate::strerror(&e))))?;
-        let ext = Path::new(p).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let raw = std::fs::read(&path)
+            .map_err(|e| Error::msg(format!("{}: {}", path.display(), crate::strerror(&e))))?;
+        let ext = Path::new(p)
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let unpack_err = |e: std::io::Error| Error::msg(format!("unpacking module {name}: {e}"));
         let content = match ext.as_str() {
             "ko" => raw,
             "xz" => {
                 let mut v = Vec::with_capacity(raw.len() * 4);
-                xz2::read::XzDecoder::new(&raw[..]).read_to_end(&mut v).map_err(unpack_err)?;
+                xz2::read::XzDecoder::new(&raw[..])
+                    .read_to_end(&mut v)
+                    .map_err(unpack_err)?;
                 v
             }
             "zst" => {
                 let mut v = Vec::with_capacity(raw.len() * 4);
-                zstd::stream::read::Decoder::new(&raw[..]).map_err(unpack_err)?.read_to_end(&mut v).map_err(unpack_err)?;
+                zstd::stream::read::Decoder::new(&raw[..])
+                    .map_err(unpack_err)?
+                    .read_to_end(&mut v)
+                    .map_err(unpack_err)?;
                 v
             }
             "gz" => {
                 let mut v = Vec::with_capacity(raw.len() * 4);
-                flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut v).map_err(unpack_err)?;
+                flate2::read::GzDecoder::new(&raw[..])
+                    .read_to_end(&mut v)
+                    .map_err(unpack_err)?;
                 v
             }
             "lz4" => {
                 let mut v = Vec::with_capacity(raw.len() * 4);
-                lz4_flex::frame::FrameDecoder::new(&raw[..]).read_to_end(&mut v).map_err(unpack_err)?;
+                lz4_flex::frame::FrameDecoder::new(&raw[..])
+                    .read_to_end(&mut v)
+                    .map_err(unpack_err)?;
                 v
             }
-            other => return Err(Error::msg(format!("unpacking module {name}: unknown module compression format: .{other}"))),
+            other => {
+                return Err(Error::msg(format!(
+                    "unpacking module {name}: unknown module compression format: .{other}"
+                )));
+            }
         };
         let fws = match Elf::parse(&content) {
             Ok(Some(e)) => e.modinfo("firmware"),
@@ -479,17 +552,20 @@ pub fn read_device_aliases() -> Result<Set, Error> {
     let mut out = Set::new();
     let mut stack = vec![PathBuf::from("/sys/devices")];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 stack.push(e.path());
-            } else if ft.is_file() && e.file_name() == "modalias" {
-                if let Ok(s) = std::fs::read_to_string(e.path()) {
-                    let a = normalize(s.trim());
-                    if !a.is_empty() {
-                        out.insert(a);
-                    }
+            } else if ft.is_file()
+                && e.file_name() == "modalias"
+                && let Ok(s) = std::fs::read_to_string(e.path())
+            {
+                let a = normalize(s.trim());
+                if !a.is_empty() {
+                    out.insert(a);
                 }
             }
         }
@@ -511,13 +587,16 @@ fn read_compiled_in(kernel_version: &str) -> Option<Set> {
             break;
         }
     }
-    if text.is_none() {
-        if let Ok(raw) = std::fs::read("/proc/config.gz") {
-            debug("reading /proc/config.gz");
-            let mut s = String::new();
-            if flate2::read::GzDecoder::new(&raw[..]).read_to_string(&mut s).is_ok() {
-                text = Some(s);
-            }
+    if text.is_none()
+        && let Ok(raw) = std::fs::read("/proc/config.gz")
+    {
+        debug("reading /proc/config.gz");
+        let mut s = String::new();
+        if flate2::read::GzDecoder::new(&raw[..])
+            .read_to_string(&mut s)
+            .is_ok()
+        {
+            text = Some(s);
         }
     }
     let text = text?;
@@ -531,8 +610,12 @@ fn read_compiled_in(kernel_version: &str) -> Option<Set> {
 }
 
 pub fn read_host_modules(kernel_version: &str) -> Result<Set, Error> {
-    let rd = std::fs::read_dir("/sys/module").map_err(|e| Error::io(Path::new("/sys/module"), e))?;
-    let mut result: Set = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let rd =
+        std::fs::read_dir("/sys/module").map_err(|e| Error::io(Path::new("/sys/module"), e))?;
+    let mut result: Set = rd
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     let mut modules: Vec<String> = result.iter().cloned().collect();
     let compiled = read_compiled_in(kernel_version);
     if compiled.is_none() {
@@ -542,10 +625,10 @@ pub fn read_host_modules(kernel_version: &str) -> Result<Set, Error> {
         if result.contains(m) {
             continue;
         }
-        if let Some(c) = &compiled {
-            if !c.contains(opt) {
-                continue;
-            }
+        if let Some(c) = &compiled
+            && !c.contains(opt)
+        {
+            continue;
         }
         result.insert(m.to_string());
         modules.push(format!("config:{m}"));
@@ -554,7 +637,10 @@ pub fn read_host_modules(kernel_version: &str) -> Result<Set, Error> {
     Ok(result)
 }
 
-pub fn parse_modprobe(content: &str, options: &mut HashMap<String, Vec<String>>) -> Result<(), String> {
+pub fn parse_modprobe(
+    content: &str,
+    options: &mut HashMap<String, Vec<String>>,
+) -> Result<(), String> {
     let mut multi = false;
     let mut buf = String::new();
     for raw in content.lines() {
@@ -576,11 +662,18 @@ pub fn parse_modprobe(content: &str, options: &mut HashMap<String, Vec<String>>)
             line = std::mem::take(&mut buf);
             multi = false;
         }
-        let Some(rest) = line.strip_prefix("options ") else { continue };
-        let Some((m, params)) = rest.split_once(' ') else {
-            return Err(format!("invalid line: '{rest}'. It needs to be 'options modname params'"));
+        let Some(rest) = line.strip_prefix("options ") else {
+            continue;
         };
-        options.entry(normalize(m)).or_default().push(params.to_string());
+        let Some((m, params)) = rest.split_once(' ') else {
+            return Err(format!(
+                "invalid line: '{rest}'. It needs to be 'options modname params'"
+            ));
+        };
+        options
+            .entry(normalize(m))
+            .or_default()
+            .push(params.to_string());
     }
     Ok(())
 }
@@ -598,7 +691,8 @@ pub fn read_modprobe_options() -> Result<HashMap<String, String>, Error> {
         for e in ents {
             let p = e.path();
             let content = std::fs::read_to_string(&p).map_err(|err| Error::io(&p, err))?;
-            parse_modprobe(&content, &mut options).map_err(|err| Error::msg(format!("{}: {err}", p.display())))?;
+            parse_modprobe(&content, &mut options)
+                .map_err(|err| Error::msg(format!("{}: {err}", p.display())))?;
         }
     }
     Ok(options.into_iter().map(|(k, v)| (k, v.join(" "))).collect())
@@ -611,7 +705,11 @@ mod tests {
     #[test]
     fn modprobe_parsing() {
         let mut o = HashMap::new();
-        parse_modprobe("# c\noptions snd-hda-intel power_save=1\noptions i915 \\\n enable_guc=2\n", &mut o).unwrap();
+        parse_modprobe(
+            "# c\noptions snd-hda-intel power_save=1\noptions i915 \\\n enable_guc=2\n",
+            &mut o,
+        )
+        .unwrap();
         assert_eq!(o["snd_hda_intel"], ["power_save=1"]);
         assert_eq!(o["i915"], [" enable_guc=2"]); // same as booster (strings.Cut)
     }

@@ -165,7 +165,13 @@ mod tests {
         assert!(matches("ab[^e-g]", "abc").unwrap());
         assert!(matches("a\\*b", "a*b").unwrap());
         assert!(!matches("a?b", "a/b").unwrap());
-        assert!(matches("pci:v00008086d*sv*sd*bc01sc06i01*", "pci:v00008086d00002822sv00001043sd00008534bc01sc06i01").unwrap());
+        assert!(
+            matches(
+                "pci:v00008086d*sv*sd*bc01sc06i01*",
+                "pci:v00008086d00002822sv00001043sd00008534bc01sc06i01"
+            )
+            .unwrap()
+        );
         assert!(matches("[", "a").is_err());
         assert!(matches("a[", "x").is_err());
         assert!(matches("*x", "xxx").unwrap());

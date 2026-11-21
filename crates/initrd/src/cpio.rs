@@ -23,7 +23,11 @@ fn pad4(n: u64) -> usize {
 
 impl<W: Write> Writer<W> {
     pub fn new(w: W) -> Self {
-        Writer { w, ino: 0, written: 0 }
+        Writer {
+            w,
+            ino: 0,
+            written: 0,
+        }
     }
 
     fn header(&mut self, name: &str, mode: u32, size: u64, ino: u32, nlink: u32) -> io::Result<()> {
@@ -82,12 +86,19 @@ fn hexfield(b: &[u8]) -> io::Result<u32> {
 
 impl<R: Read> Reader<R> {
     pub fn new(r: R) -> Self {
-        Reader { r, remaining: 0, pad: 0 }
+        Reader {
+            r,
+            remaining: 0,
+            pad: 0,
+        }
     }
 
     /// Advance to the next header (skipping unread data). Returns None at the trailer/EOF.
     pub fn next_header(&mut self) -> io::Result<Option<Header>> {
-        io::copy(&mut (&mut self.r).take(self.remaining + self.pad as u64), &mut io::sink())?;
+        io::copy(
+            &mut (&mut self.r).take(self.remaining + self.pad as u64),
+            &mut io::sink(),
+        )?;
         self.remaining = 0;
         loop {
             let mut h = [0u8; 110];

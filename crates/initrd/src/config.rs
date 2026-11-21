@@ -1,7 +1,7 @@
 //! /etc/booster.yaml (booster's UserConfig) parsing.
 
-use serde::de::{self, Deserializer};
 use serde::Deserialize;
+use serde::de::{self, Deserializer};
 
 use crate::Error;
 
@@ -20,7 +20,9 @@ fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
         B::S(s) => match s.to_ascii_lowercase().as_str() {
             "y" | "yes" | "on" | "true" => Ok(true),
             "n" | "no" | "off" | "false" | "" => Ok(false),
-            _ => Err(de::Error::custom(format!("cannot unmarshal !!str `{s}` into bool"))),
+            _ => Err(de::Error::custom(format!(
+                "cannot unmarshal !!str `{s}` into bool"
+            ))),
         },
     }
 }
@@ -132,16 +134,22 @@ impl UserConfig {
             return Ok(UserConfig::default());
         }
         // An all-comment document parses as null.
-        let v: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(|e| Error::msg(format!("yaml: {e}")))?;
+        let v: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(text).map_err(|e| Error::msg(format!("yaml: {e}")))?;
         if v.is_null() {
             return Ok(UserConfig::default());
         }
-        serde_yaml_ng::from_value(v).map_err(|e| Error::msg(format!("yaml: unmarshal errors:\n  {e}")))
+        serde_yaml_ng::from_value(v)
+            .map_err(|e| Error::msg(format!("yaml: unmarshal errors:\n  {e}")))
     }
 }
 
 pub fn parse_comma_list(raw: &str) -> Vec<String> {
-    raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Go's time.ParseDuration, returning nanoseconds.
@@ -164,13 +172,17 @@ pub fn parse_duration(s: &str) -> Result<i128, String> {
     }
     let mut total: f64 = 0.0;
     while !s.is_empty() {
-        let n = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+        let n = s
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(s.len());
         if n == 0 {
             return Err(bad());
         }
         let num: f64 = s[..n].parse().map_err(|_| bad())?;
         s = &s[n..];
-        let u = s.find(|c: char| c.is_ascii_digit() || c == '.').unwrap_or(s.len());
+        let u = s
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .unwrap_or(s.len());
         let unit = &s[..u];
         s = &s[u..];
         let mult: f64 = match unit {
@@ -181,7 +193,11 @@ pub fn parse_duration(s: &str) -> Result<i128, String> {
             "m" => 60e9,
             "h" => 3600e9,
             "" => return Err(format!("time: missing unit in duration \"{orig}\"")),
-            _ => return Err(format!("time: unknown unit \"{unit}\" in duration \"{orig}\"")),
+            _ => {
+                return Err(format!(
+                    "time: unknown unit \"{unit}\" in duration \"{orig}\""
+                ));
+            }
         };
         total += num * mult;
     }

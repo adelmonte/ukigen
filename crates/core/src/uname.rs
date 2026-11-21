@@ -48,15 +48,27 @@ pub fn scrape_elf(d: &[u8]) -> Result<String, String> {
     let le = d.get(5) == Some(&1);
     let u16_ = |o: usize| -> Option<u64> {
         let b = d.get(o..o + 2)?;
-        Some(if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) } as u64)
+        Some(if le {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        } as u64)
     };
     let u32_ = |o: usize| -> Option<u64> {
         let b: [u8; 4] = d.get(o..o + 4)?.try_into().ok()?;
-        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } as u64)
+        Some(if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        } as u64)
     };
     let u64_ = |o: usize| -> Option<u64> {
         let b: [u8; 8] = d.get(o..o + 8)?.try_into().ok()?;
-        Some(if le { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) })
+        Some(if le {
+            u64::from_le_bytes(b)
+        } else {
+            u64::from_be_bytes(b)
+        })
     };
     let word = |o: usize| if is64 { u64_(o) } else { u32_(o) };
     let err = || "Cannot find Linux version note".to_string();
@@ -65,14 +77,25 @@ pub fn scrape_elf(d: &[u8]) -> Result<String, String> {
     } else {
         (u32_(0x20), u16_(0x2e), u16_(0x30))
     };
-    let (shoff, shentsize, shnum) = (shoff.ok_or_else(err)?, shentsize.ok_or_else(err)?, shnum.ok_or_else(err)?);
+    let (shoff, shentsize, shnum) = (
+        shoff.ok_or_else(err)?,
+        shentsize.ok_or_else(err)?,
+        shnum.ok_or_else(err)?,
+    );
     for i in 0..shnum {
         let sh = (shoff + i * shentsize) as usize;
         if u32_(sh + 4) != Some(7) {
             continue; // SHT_NOTE
         }
-        let (off, size) = if is64 { (word(sh + 0x18), word(sh + 0x20)) } else { (word(sh + 0x10), word(sh + 0x14)) };
-        let (off, size) = (off.ok_or_else(err)? as usize, size.ok_or_else(err)? as usize);
+        let (off, size) = if is64 {
+            (word(sh + 0x18), word(sh + 0x20))
+        } else {
+            (word(sh + 0x10), word(sh + 0x14))
+        };
+        let (off, size) = (
+            off.ok_or_else(err)? as usize,
+            size.ok_or_else(err)? as usize,
+        );
         let mut p = off;
         while p + 12 <= off + size {
             let namesz = u32_(p).ok_or_else(err)? as usize;
@@ -117,15 +140,15 @@ pub fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
     let first = n[0];
     let mut i = 0;
     while i + n.len() <= h.len() {
-        match h[i..h.len() - n.len() + 1].iter().position(|&b| b == first) {
-            None => return None,
-            Some(p) => {
-                i += p;
-                if &h[i..i + n.len()] == n {
-                    return Some(i);
-                }
-                i += 1;
+        {
+            let p = h[i..h.len() - n.len() + 1]
+                .iter()
+                .position(|&b| b == first)?;
+            i += p;
+            if &h[i..i + n.len()] == n {
+                return Some(i);
             }
+            i += 1;
         }
     }
     None
@@ -134,7 +157,8 @@ pub fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
 pub fn scrape_generic(d: &[u8]) -> Result<String, String> {
     let dec = maybe_decompress(d).map_err(|e| e.to_string())?;
     let text = dec.as_deref().unwrap_or(d);
-    find_text_version(text).ok_or_else(|| "Cannot find b'Linux version (?P<version>\\d\\.\\S+) \\(' in kernel".into())
+    find_text_version(text)
+        .ok_or_else(|| "Cannot find b'Linux version (?P<version>\\d\\.\\S+) \\(' in kernel".into())
 }
 
 /// Try all methods; print progress to stderr like ukify.
@@ -164,7 +188,8 @@ mod tests {
     #[test]
     fn version_pattern() {
         assert_eq!(
-            parse_version_string(b"6.6.1-arch1-1 (linux@archlinux) #1 SMP PREEMPT_DYNAMIC").as_deref(),
+            parse_version_string(b"6.6.1-arch1-1 (linux@archlinux) #1 SMP PREEMPT_DYNAMIC")
+                .as_deref(),
             Some("6.6.1-arch1-1")
         );
         assert_eq!(parse_version_string(b"6.6.1 nope"), None);
@@ -183,6 +208,9 @@ mod tests {
     #[test]
     fn generic_text() {
         let d = b"xxxxLinux version 6.0.8-300.fc37.ppc64le (mockbuild@x) (gcc) #1 SMP";
-        assert_eq!(find_text_version(d).as_deref(), Some("6.0.8-300.fc37.ppc64le"));
+        assert_eq!(
+            find_text_version(d).as_deref(),
+            Some("6.0.8-300.fc37.ppc64le")
+        );
     }
 }

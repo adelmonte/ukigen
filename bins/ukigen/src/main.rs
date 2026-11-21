@@ -30,7 +30,10 @@ Symlink the binary as `ukify`, `eukify` or `booster` for drop-in use.
 fn main() {
     let mut args = std::env::args();
     let argv0 = args.next().unwrap_or_default();
-    let prog = Path::new(&argv0).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let prog = Path::new(&argv0)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let rest: Vec<String> = args.collect();
     let code = match prog.as_str() {
         "ukify" | "eukify" => ukify::main(&prog, &rest),
@@ -47,7 +50,9 @@ fn parse_run_opts(args: &[String]) -> Result<run::RunOpts, String> {
         kernels: vec![],
         dry_run: false,
         verbose: false,
-        modules_root: PathBuf::from(std::env::var("UKIGEN_MODULES_ROOT").unwrap_or("/usr/lib/modules".into())),
+        modules_root: PathBuf::from(
+            std::env::var("UKIGEN_MODULES_ROOT").unwrap_or("/usr/lib/modules".into()),
+        ),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -55,7 +60,12 @@ fn parse_run_opts(args: &[String]) -> Result<run::RunOpts, String> {
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
             _ => (a.as_str(), None),
         };
-        let mut val = || inline.clone().or_else(|| it.next().cloned()).ok_or(format!("{name} needs a value"));
+        let mut val = || {
+            inline
+                .clone()
+                .or_else(|| it.next().cloned())
+                .ok_or(format!("{name} needs a value"))
+        };
         match name {
             "-k" | "--kernel" => o.kernels.push(val()?),
             "-c" | "--config" => {
@@ -79,11 +89,12 @@ fn read_stdin() -> String {
 
 fn ukigen_main(args: &[String]) -> i32 {
     let cmd = args.first().map(String::as_str).unwrap_or("run");
-    let (cmd, rest) = if cmd.starts_with('-') && !matches!(cmd, "-h" | "--help" | "-V" | "--version") {
-        ("run", args)
-    } else {
-        (cmd, args.get(1..).unwrap_or(&[]))
-    };
+    let (cmd, rest) =
+        if cmd.starts_with('-') && !matches!(cmd, "-h" | "--help" | "-V" | "--version") {
+            ("run", args)
+        } else {
+            (cmd, args.get(1..).unwrap_or(&[]))
+        };
     let result: Result<(), String> = match cmd {
         "ukify" | "eukify" => return ukify::main("ukify", rest),
         "booster" => return ukigen_initrd::booster_cli::main(rest),

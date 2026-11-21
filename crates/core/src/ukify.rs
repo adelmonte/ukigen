@@ -13,8 +13,22 @@ use crate::sections::{self, ADDON_SBAT, STUB_SBAT};
 use crate::{decompress, uname, util};
 
 pub const VERSION: &str = concat!("ukigen ", env!("CARGO_PKG_VERSION"));
-const CONFIG_DIRS: [&str; 4] = ["/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd"];
-const EFI_ARCHES: [&str; 8] = ["ia32", "x64", "arm", "aa64", "riscv32", "riscv64", "loongarch32", "loongarch64"];
+const CONFIG_DIRS: [&str; 4] = [
+    "/etc/systemd",
+    "/run/systemd",
+    "/usr/local/lib/systemd",
+    "/usr/lib/systemd",
+];
+const EFI_ARCHES: [&str; 8] = [
+    "ia32",
+    "x64",
+    "arm",
+    "aa64",
+    "riscv32",
+    "riscv64",
+    "loongarch32",
+    "loongarch64",
+];
 
 #[derive(Debug)]
 pub struct UsageError(pub String);
@@ -27,10 +41,16 @@ pub struct Fail {
 }
 
 fn fail(msg: impl Into<String>) -> Fail {
-    Fail { code: 1, msg: msg.into() }
+    Fail {
+        code: 1,
+        msg: msg.into(),
+    }
 }
 fn usage(msg: impl Into<String>) -> Fail {
-    Fail { code: 2, msg: msg.into() }
+    Fail {
+        code: 2,
+        msg: msg.into(),
+    }
 }
 
 impl From<std::io::Error> for Fail {
@@ -61,67 +81,379 @@ struct Opt {
 
 macro_rules! o {
     ($names:expr, $dest:expr, $kind:ident) => {
-        Opt { names: $names, dest: $dest, kind: Kind::$kind, choices: &[], config_key: None, help: "" }
+        Opt {
+            names: $names,
+            dest: $dest,
+            kind: Kind::$kind,
+            choices: &[],
+            config_key: None,
+            help: "",
+        }
     };
     ($names:expr, $dest:expr, $kind:ident, $key:expr, $help:expr) => {
-        Opt { names: $names, dest: $dest, kind: Kind::$kind, choices: &[], config_key: $key, help: $help }
+        Opt {
+            names: $names,
+            dest: $dest,
+            kind: Kind::$kind,
+            choices: &[],
+            config_key: $key,
+            help: $help,
+        }
     };
     ($names:expr, $dest:expr, $kind:ident, $key:expr, $help:expr, $choices:expr) => {
-        Opt { names: $names, dest: $dest, kind: Kind::$kind, choices: $choices, config_key: $key, help: $help }
+        Opt {
+            names: $names,
+            dest: $dest,
+            kind: Kind::$kind,
+            choices: $choices,
+            config_key: $key,
+            help: $help,
+        }
     };
 }
 
 static OPTS: &[Opt] = &[
     o!(&["--version"], "version", Version),
-    o!(&["--summary"], "summary", Flag, None, "print parsed config and exit"),
-    o!(&["--config", "-c"], "config", Value, None, "configuration file"),
-    o!(&["--linux"], "linux", Value, Some("UKI/Linux"), "vmlinuz file [.linux section]"),
-    o!(&["--os-release"], "os_release", Value, Some("UKI/OSRelease"), "path to os-release file [.osrel section]"),
-    o!(&["--cmdline"], "cmdline", Value, Some("UKI/Cmdline"), "kernel command line [.cmdline section]"),
-    o!(&["--initrd"], "initrd", Append, Some("UKI/Initrd"), "initrd file [part of .initrd section]"),
-    o!(&["--efifw"], "efifw", Append, Some("UKI/Firmware"), "Directory with efi firmware binary file [.efifw section]"),
-    o!(&["--microcode"], "microcode", Value, Some("UKI/Microcode"), "microcode file [.ucode section]"),
-    o!(&["--splash"], "splash", Value, Some("UKI/Splash"), "splash image bitmap file [.splash section]"),
-    o!(&["--devicetree"], "devicetree", Value, Some("UKI/DeviceTree"), "Device Tree file [.dtb section]"),
-    o!(&["--devicetree-auto"], "devicetree_auto", Append, Some("UKI/DeviceTreeAuto"), "DeviceTree file for automatic selection [.dtbauto section]"),
-    o!(&["--hwids"], "hwids", Value, Some("UKI/HWIDs"), "Directory with HWID text files [.hwids section]"),
-    o!(&["--uname"], "uname", Value, Some("UKI/Uname"), "\"uname -r\" information [.uname section]"),
-    o!(&["--sbat"], "sbat", Append, Some("UKI/SBAT"), "SBAT policy [.sbat section]"),
-    o!(&["--pcrpkey"], "pcrpkey", Value, Some("UKI/PCRPKey"), "embedded public key to seal secrets to [.pcrpkey section]"),
-    o!(&["--section"], "sections", Append, None, "section as name and contents [NAME section] or section to print"),
-    o!(&["--profile"], "profile", Value, Some("UKI/Profile"), "Profile information [.profile section]"),
-    o!(&["--join-profile"], "join_profiles", Append, None, "A PE binary containing an additional profile to add to the UKI"),
-    o!(&["--sign-profile"], "sign_profiles", Append, None, "Which profiles to sign expected PCR measurements for"),
-    o!(&["--pcrsig"], "pcrsig", Value, Some("UKI/PCRSig"), "Signed PCR policy JSON [.pcrsig section] to append to an existing UKI"),
-    o!(&["--join-pcrsig"], "join_pcrsig", Value, None, "A PE binary containing a UKI without a .pcrsig to join with --pcrsig"),
-    o!(&["--efi-arch"], "efi_arch", Value, Some("UKI/EFIArch"), "target EFI architecture", &EFI_ARCHES),
-    o!(&["--stub"], "stub", Value, Some("UKI/Stub"), "path to the sd-stub file [.text,.data,… sections]"),
-    o!(&["--pcr-banks"], "pcr_banks", Value, Some("UKI/PCRBanks"), ""),
-    o!(&["--signing-engine"], "signing_engine", Value, Some("UKI/SigningEngine"), "OpenSSL engine to use for signing"),
-    o!(&["--signing-provider"], "signing_provider", Value, Some("UKI/SigningProvider"), "OpenSSL provider to use for signing"),
-    o!(&["--certificate-provider"], "certificate_provider", Value, Some("UKI/CertificateProvider"), "OpenSSL provider to load certificate from"),
-    o!(&["--signtool"], "signtool", Value, Some("UKI/SecureBootSigningTool"), "whether to use sbsign or pesign", &["sbsign", "pesign", "systemd-sbsign"]),
-    o!(&["--secureboot-private-key"], "sb_key", Value, Some("UKI/SecureBootPrivateKey"), "Path to key file or engine/provider designation for SB signing"),
-    o!(&["--secureboot-certificate"], "sb_cert", Value, Some("UKI/SecureBootCertificate"), "Path to certificate file for SB signing"),
-    o!(&["--secureboot-certificate-common-name"], "sb_cert_common_name", Value, Some("UKI/SecureBootCertificateCommonName"), "common name of a certificate created by 'genkey'"),
-    o!(&["--secureboot-certificate-dir"], "sb_certdir", Value, Some("UKI/SecureBootCertificateDir"), "nss certificate database directory for pesign"),
-    o!(&["--secureboot-certificate-name"], "sb_cert_name", Value, Some("UKI/SecureBootCertificateName"), "nss certificate nickname for pesign"),
-    o!(&["--secureboot-certificate-validity"], "sb_cert_validity", Value, Some("UKI/SecureBootCertificateValidity"), "period of validity (in days) for a certificate created by 'genkey'"),
-    o!(&["--sign-kernel"], "sign_kernel", BoolOpt, Some("UKI/SignKernel"), "Sign the embedded kernel"),
-    o!(&["--sign-initrd-pcrs"], "sign_initrd_pcrs", BoolOpt, Some("UKI/SignInitrdPCRs"), "additionally sign PCR policies that can only be satisfied from the initrd"),
-    o!(&["--pcr-private-key"], "pcr_private_keys", Append, Some("PCRSignature:/PCRPrivateKey"), "private part of the keypair for signing PCR signatures"),
-    o!(&["--pcr-public-key"], "pcr_public_keys", Append, Some("PCRSignature:/PCRPublicKey"), "public part of the keypair for signing PCR signatures"),
-    o!(&["--pcr-certificate"], "pcr_certificates", Append, Some("PCRSignature:/PCRCertificate"), "certificate part of the keypair for signing PCR signatures"),
-    o!(&["--phases"], "phase_path_groups", Append, Some("PCRSignature:/Phases"), "phase-paths to create signatures for"),
-    o!(&["--policyref"], "policyrefs", Append, Some("PCRSignature:/PolicyRef"), "policy references to bind signatures to"),
-    o!(&["--tools"], "tools", Append, None, "Directories to search for tools (systemd-measure, …)"),
-    o!(&["--output", "-o"], "output", Value, None, "output file path"),
-    o!(&["--measure"], "measure", BoolOpt, None, "print systemd-measure output for the UKI"),
-    o!(&["--policy-digest"], "policy_digest", BoolOpt, None, "print systemd-measure policy digests for the UKI"),
-    o!(&["--json"], "json", Value, None, "generate JSON output", &["pretty", "short", "off"]),
-    o!(&["-j"], "json", ConstJson, None, "equivalent to --json=pretty"),
+    o!(
+        &["--summary"],
+        "summary",
+        Flag,
+        None,
+        "print parsed config and exit"
+    ),
+    o!(
+        &["--config", "-c"],
+        "config",
+        Value,
+        None,
+        "configuration file"
+    ),
+    o!(
+        &["--linux"],
+        "linux",
+        Value,
+        Some("UKI/Linux"),
+        "vmlinuz file [.linux section]"
+    ),
+    o!(
+        &["--os-release"],
+        "os_release",
+        Value,
+        Some("UKI/OSRelease"),
+        "path to os-release file [.osrel section]"
+    ),
+    o!(
+        &["--cmdline"],
+        "cmdline",
+        Value,
+        Some("UKI/Cmdline"),
+        "kernel command line [.cmdline section]"
+    ),
+    o!(
+        &["--initrd"],
+        "initrd",
+        Append,
+        Some("UKI/Initrd"),
+        "initrd file [part of .initrd section]"
+    ),
+    o!(
+        &["--efifw"],
+        "efifw",
+        Append,
+        Some("UKI/Firmware"),
+        "Directory with efi firmware binary file [.efifw section]"
+    ),
+    o!(
+        &["--microcode"],
+        "microcode",
+        Value,
+        Some("UKI/Microcode"),
+        "microcode file [.ucode section]"
+    ),
+    o!(
+        &["--splash"],
+        "splash",
+        Value,
+        Some("UKI/Splash"),
+        "splash image bitmap file [.splash section]"
+    ),
+    o!(
+        &["--devicetree"],
+        "devicetree",
+        Value,
+        Some("UKI/DeviceTree"),
+        "Device Tree file [.dtb section]"
+    ),
+    o!(
+        &["--devicetree-auto"],
+        "devicetree_auto",
+        Append,
+        Some("UKI/DeviceTreeAuto"),
+        "DeviceTree file for automatic selection [.dtbauto section]"
+    ),
+    o!(
+        &["--hwids"],
+        "hwids",
+        Value,
+        Some("UKI/HWIDs"),
+        "Directory with HWID text files [.hwids section]"
+    ),
+    o!(
+        &["--uname"],
+        "uname",
+        Value,
+        Some("UKI/Uname"),
+        "\"uname -r\" information [.uname section]"
+    ),
+    o!(
+        &["--sbat"],
+        "sbat",
+        Append,
+        Some("UKI/SBAT"),
+        "SBAT policy [.sbat section]"
+    ),
+    o!(
+        &["--pcrpkey"],
+        "pcrpkey",
+        Value,
+        Some("UKI/PCRPKey"),
+        "embedded public key to seal secrets to [.pcrpkey section]"
+    ),
+    o!(
+        &["--section"],
+        "sections",
+        Append,
+        None,
+        "section as name and contents [NAME section] or section to print"
+    ),
+    o!(
+        &["--profile"],
+        "profile",
+        Value,
+        Some("UKI/Profile"),
+        "Profile information [.profile section]"
+    ),
+    o!(
+        &["--join-profile"],
+        "join_profiles",
+        Append,
+        None,
+        "A PE binary containing an additional profile to add to the UKI"
+    ),
+    o!(
+        &["--sign-profile"],
+        "sign_profiles",
+        Append,
+        None,
+        "Which profiles to sign expected PCR measurements for"
+    ),
+    o!(
+        &["--pcrsig"],
+        "pcrsig",
+        Value,
+        Some("UKI/PCRSig"),
+        "Signed PCR policy JSON [.pcrsig section] to append to an existing UKI"
+    ),
+    o!(
+        &["--join-pcrsig"],
+        "join_pcrsig",
+        Value,
+        None,
+        "A PE binary containing a UKI without a .pcrsig to join with --pcrsig"
+    ),
+    o!(
+        &["--efi-arch"],
+        "efi_arch",
+        Value,
+        Some("UKI/EFIArch"),
+        "target EFI architecture",
+        &EFI_ARCHES
+    ),
+    o!(
+        &["--stub"],
+        "stub",
+        Value,
+        Some("UKI/Stub"),
+        "path to the sd-stub file [.text,.data,… sections]"
+    ),
+    o!(
+        &["--pcr-banks"],
+        "pcr_banks",
+        Value,
+        Some("UKI/PCRBanks"),
+        ""
+    ),
+    o!(
+        &["--signing-engine"],
+        "signing_engine",
+        Value,
+        Some("UKI/SigningEngine"),
+        "OpenSSL engine to use for signing"
+    ),
+    o!(
+        &["--signing-provider"],
+        "signing_provider",
+        Value,
+        Some("UKI/SigningProvider"),
+        "OpenSSL provider to use for signing"
+    ),
+    o!(
+        &["--certificate-provider"],
+        "certificate_provider",
+        Value,
+        Some("UKI/CertificateProvider"),
+        "OpenSSL provider to load certificate from"
+    ),
+    o!(
+        &["--signtool"],
+        "signtool",
+        Value,
+        Some("UKI/SecureBootSigningTool"),
+        "whether to use sbsign or pesign",
+        &["sbsign", "pesign", "systemd-sbsign"]
+    ),
+    o!(
+        &["--secureboot-private-key"],
+        "sb_key",
+        Value,
+        Some("UKI/SecureBootPrivateKey"),
+        "Path to key file or engine/provider designation for SB signing"
+    ),
+    o!(
+        &["--secureboot-certificate"],
+        "sb_cert",
+        Value,
+        Some("UKI/SecureBootCertificate"),
+        "Path to certificate file for SB signing"
+    ),
+    o!(
+        &["--secureboot-certificate-common-name"],
+        "sb_cert_common_name",
+        Value,
+        Some("UKI/SecureBootCertificateCommonName"),
+        "common name of a certificate created by 'genkey'"
+    ),
+    o!(
+        &["--secureboot-certificate-dir"],
+        "sb_certdir",
+        Value,
+        Some("UKI/SecureBootCertificateDir"),
+        "nss certificate database directory for pesign"
+    ),
+    o!(
+        &["--secureboot-certificate-name"],
+        "sb_cert_name",
+        Value,
+        Some("UKI/SecureBootCertificateName"),
+        "nss certificate nickname for pesign"
+    ),
+    o!(
+        &["--secureboot-certificate-validity"],
+        "sb_cert_validity",
+        Value,
+        Some("UKI/SecureBootCertificateValidity"),
+        "period of validity (in days) for a certificate created by 'genkey'"
+    ),
+    o!(
+        &["--sign-kernel"],
+        "sign_kernel",
+        BoolOpt,
+        Some("UKI/SignKernel"),
+        "Sign the embedded kernel"
+    ),
+    o!(
+        &["--sign-initrd-pcrs"],
+        "sign_initrd_pcrs",
+        BoolOpt,
+        Some("UKI/SignInitrdPCRs"),
+        "additionally sign PCR policies that can only be satisfied from the initrd"
+    ),
+    o!(
+        &["--pcr-private-key"],
+        "pcr_private_keys",
+        Append,
+        Some("PCRSignature:/PCRPrivateKey"),
+        "private part of the keypair for signing PCR signatures"
+    ),
+    o!(
+        &["--pcr-public-key"],
+        "pcr_public_keys",
+        Append,
+        Some("PCRSignature:/PCRPublicKey"),
+        "public part of the keypair for signing PCR signatures"
+    ),
+    o!(
+        &["--pcr-certificate"],
+        "pcr_certificates",
+        Append,
+        Some("PCRSignature:/PCRCertificate"),
+        "certificate part of the keypair for signing PCR signatures"
+    ),
+    o!(
+        &["--phases"],
+        "phase_path_groups",
+        Append,
+        Some("PCRSignature:/Phases"),
+        "phase-paths to create signatures for"
+    ),
+    o!(
+        &["--policyref"],
+        "policyrefs",
+        Append,
+        Some("PCRSignature:/PolicyRef"),
+        "policy references to bind signatures to"
+    ),
+    o!(
+        &["--tools"],
+        "tools",
+        Append,
+        None,
+        "Directories to search for tools (systemd-measure, …)"
+    ),
+    o!(
+        &["--output", "-o"],
+        "output",
+        Value,
+        None,
+        "output file path"
+    ),
+    o!(
+        &["--measure"],
+        "measure",
+        BoolOpt,
+        None,
+        "print systemd-measure output for the UKI"
+    ),
+    o!(
+        &["--policy-digest"],
+        "policy_digest",
+        BoolOpt,
+        None,
+        "print systemd-measure policy digests for the UKI"
+    ),
+    o!(
+        &["--json"],
+        "json",
+        Value,
+        None,
+        "generate JSON output",
+        &["pretty", "short", "off"]
+    ),
+    o!(
+        &["-j"],
+        "json",
+        ConstJson,
+        None,
+        "equivalent to --json=pretty"
+    ),
     o!(&["--all"], "all", Flag, None, "print all sections"),
-    o!(&["-h", "--help"], "help", Help, None, "show this help message and exit"),
+    o!(
+        &["-h", "--help"],
+        "help",
+        Help,
+        None,
+        "show this help message and exit"
+    ),
 ];
 
 /// Parsed options, keyed by argparse `dest`.
@@ -155,10 +487,18 @@ fn find_opt(name: &str) -> Option<&'static Opt> {
     OPTS.iter().find(|o| o.names.contains(&name))
 }
 
-fn check_choice(o: &Opt, name: &str, v: &str) -> Result<(), Fail> {
+fn check_choice(o: &Opt, _name: &str, v: &str) -> Result<(), Fail> {
     if !o.choices.is_empty() && !o.choices.contains(&v) {
-        let list = o.choices.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ");
-        return Err(usage(format!("argument {}: invalid choice: '{v}' (choose from {list})", o.names.join("/").replace(&format!("/{name}"), &format!("/{name}")))));
+        let list = o
+            .choices
+            .iter()
+            .map(|c| format!("'{c}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(usage(format!(
+            "argument {}: invalid choice: '{v}' (choose from {list})",
+            o.names.join("/")
+        )));
     }
     Ok(())
 }
@@ -197,14 +537,16 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
         };
 
         // --no-foo for BooleanOptionalAction
-        if let Some(base) = name.strip_prefix("--no-") {
-            if let Some(o) = find_opt(&format!("--{base}")).filter(|o| o.kind == Kind::BoolOpt) {
-                if inline.is_some() {
-                    return Err(usage(format!("argument {}: ignored explicit argument '{}'", name, inline.unwrap())));
-                }
-                ns.bools.insert(o.dest, false);
-                continue;
+        if let Some(base) = name.strip_prefix("--no-")
+            && let Some(o) = find_opt(&format!("--{base}")).filter(|o| o.kind == Kind::BoolOpt)
+        {
+            if let Some(v) = &inline {
+                return Err(usage(format!(
+                    "argument {name}: ignored explicit argument '{v}'"
+                )));
             }
+            ns.bools.insert(o.dest, false);
+            continue;
         }
         let Some(o) = find_opt(&name) else {
             // argparse collects unknown options; ukify then reports them.
@@ -216,11 +558,18 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
                 return Ok(v);
             }
             match args.get(i) {
-                Some(v) if !(v.starts_with('-') && v.len() > 1 && find_opt(v.split('=').next().unwrap()).is_some()) => {
+                Some(v)
+                    if !(v.starts_with('-')
+                        && v.len() > 1
+                        && find_opt(v.split('=').next().unwrap()).is_some()) =>
+                {
                     i += 1;
                     Ok(v.clone())
                 }
-                _ => Err(usage(format!("argument {}: expected one argument", o.names.join("/")))),
+                _ => Err(usage(format!(
+                    "argument {}: expected one argument",
+                    o.names.join("/")
+                ))),
             }
         };
         match o.kind {
@@ -234,13 +583,19 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
             }
             Kind::Flag => {
                 if let Some(v) = &inline {
-                    return Err(usage(format!("argument {}: ignored explicit argument '{v}'", o.names.join("/"))));
+                    return Err(usage(format!(
+                        "argument {}: ignored explicit argument '{v}'",
+                        o.names.join("/")
+                    )));
                 }
                 ns.bools.insert(o.dest, true);
             }
             Kind::BoolOpt => {
                 if let Some(v) = &inline {
-                    return Err(usage(format!("argument {}: ignored explicit argument '{v}'", o.names.join("/"))));
+                    return Err(usage(format!(
+                        "argument {}: ignored explicit argument '{v}'",
+                        o.names.join("/")
+                    )));
                 }
                 ns.bools.insert(o.dest, true);
             }
@@ -280,7 +635,11 @@ pub fn help_text() -> String {
     for o in OPTS {
         if let Some(k) = o.config_key {
             let (sec, key) = k.split_once('/').unwrap();
-            let sec = if sec.ends_with(':') { format!("{sec}NAME") } else { sec.to_string() };
+            let sec = if sec.ends_with(':') {
+                format!("{sec}NAME")
+            } else {
+                sec.to_string()
+            };
             if sec != prev {
                 s.push_str(&format!("  [{sec}]\n"));
             }
@@ -352,7 +711,11 @@ fn apply_config(ns: &mut Ns) -> Result<(), Fail> {
         eprintln!("Using config file: {c}");
         PathBuf::from(c)
     } else {
-        match CONFIG_DIRS.iter().map(|d| Path::new(d).join("ukify.conf")).find(|p| p.is_file()) {
+        match CONFIG_DIRS
+            .iter()
+            .map(|d| Path::new(d).join("ukify.conf"))
+            .find(|p| p.is_file())
+        {
             Some(p) => {
                 eprintln!("Using found config file: {}", p.display());
                 p
@@ -360,7 +723,8 @@ fn apply_config(ns: &mut Ns) -> Result<(), Fail> {
             None => return Ok(()),
         }
     };
-    let text = std::fs::read_to_string(&file).map_err(|_| fail(format!("Failed to read {}", file.display())))?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|_| fail(format!("Failed to read {}", file.display())))?;
     let n_priv = ns.list("pcr_private_keys").len();
     let mut groups: Vec<String> = (0..n_priv).map(|i| i.to_string()).collect();
     for (section, key, value) in parse_ini(&text) {
@@ -417,9 +781,8 @@ fn apply_config(ns: &mut Ns) -> Result<(), Fail> {
             }
             _ => {
                 check_choice(o, o.names[0], &value)?;
-                if matches!(o.dest, "sb_certdir" | "sb_cert_validity") {
-                    ns.set(o.dest, value);
-                } else if ns.get(o.dest).is_none() {
+                // config_set for these two, config_set_if_unset for the rest
+                if matches!(o.dest, "sb_certdir" | "sb_cert_validity") || ns.get(o.dest).is_none() {
                     ns.set(o.dest, value);
                 }
             }
@@ -440,12 +803,11 @@ pub fn guess_efi_arch() -> Result<String, Fail> {
         "riscv32" => ("riscv32", None),
         _ => return Err(fail(format!("Unsupported architecture {arch}"))),
     };
-    if let Some(fb) = fallback {
-        if let Ok(s) = std::fs::read_to_string("/sys/firmware/efi/fw_platform_size") {
-            if s.trim() == "32" {
-                return Ok(fb.into());
-            }
-        }
+    if let Some(fb) = fallback
+        && let Ok(s) = std::fs::read_to_string("/sys/firmware/efi/fw_platform_size")
+        && s.trim() == "32"
+    {
+        return Ok(fb.into());
     }
     Ok(efi.into())
 }
@@ -512,14 +874,20 @@ pub struct Config {
 pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     if ns.positional.iter().any(|p| p.starts_with('-') && p != "-") {
         let bad = ns.positional.iter().find(|p| p.starts_with('-')).unwrap();
-        return Err(fail(format!("Unknown option: {}", bad.split('=').next().unwrap())));
+        return Err(fail(format!(
+            "Unknown option: {}",
+            bad.split('=').next().unwrap()
+        )));
     }
     apply_config(&mut ns)?;
     let mut c = Config {
         json: ns.get("json").unwrap_or("off").to_string(),
         all: ns.flag("all").unwrap_or(false),
         summary: ns.flag("summary").unwrap_or(false),
-        sb_certdir: ns.get("sb_certdir").unwrap_or("/etc/pki/pesign").to_string(),
+        sb_certdir: ns
+            .get("sb_certdir")
+            .unwrap_or("/etc/pki/pesign")
+            .to_string(),
         ..Default::default()
     };
     let p = |s: &str| PathBuf::from(s);
@@ -538,7 +906,9 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     } else if ns.positional.len() == 1 && verbs.contains(&ns.positional[0].as_str()) {
         c.verb = ns.positional[0].clone();
     } else if c.linux.is_some() || !c.initrd.is_empty() {
-        return Err(fail("--linux=/--initrd= options cannot be used with positional arguments"));
+        return Err(fail(
+            "--linux=/--initrd= options cannot be used with positional arguments",
+        ));
     } else {
         eprintln!("Assuming obsolete command line syntax with no verb. Please use 'build'.");
         if let Some(l) = ns.positional.first() {
@@ -566,14 +936,20 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     }
 
     c.cmdline = match resolve_at(ns.get("cmdline")) {
-        Some(Content::Text(t)) => Some(Content::Text(t.split_whitespace().collect::<Vec<_>>().join(" "))),
+        Some(Content::Text(t)) => Some(Content::Text(
+            t.split_whitespace().collect::<Vec<_>>().join(" "),
+        )),
         other => other,
     };
     c.os_release = match resolve_at(ns.get("os_release")) {
         Some(Content::Text(t)) if t.is_empty() => None,
         None if c.linux.is_some() => {
             let pp = Path::new("/etc/os-release");
-            Some(Content::File(if pp.exists() { pp.into() } else { "/usr/lib/os-release".into() }))
+            Some(Content::File(if pp.exists() {
+                pp.into()
+            } else {
+                "/usr/lib/os-release".into()
+            }))
         }
         other => other,
     };
@@ -593,11 +969,15 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     c.sb_cert = ns.get("sb_cert").map(String::from);
     c.sb_cert_name = ns.get("sb_cert_name").map(String::from);
     if c.signing_engine.is_some() && c.signing_provider.is_some() {
-        return Err(fail("Only one of --signing-engine= and --signing-provider= may be specified"));
+        return Err(fail(
+            "Only one of --signing-engine= and --signing-provider= may be specified",
+        ));
     }
     match (c.sb_key.is_some(), c.sb_cert.is_some()) {
         (true, false) | (false, true) => {
-            return Err(fail("--secureboot-private-key= and --secureboot-certificate= must be specified together"));
+            return Err(fail(
+                "--secureboot-private-key= and --secureboot-certificate= must be specified together",
+            ));
         }
         (true, true) => {
             if let Some(t) = &c.signtool {
@@ -612,20 +992,26 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
         }
         (false, false) => {
             if c.sb_cert_name.is_some() {
-                if let Some(t) = &c.signtool {
-                    if t != "pesign" {
-                        return Err(fail(format!("Cannot provide --signtool={t} with --secureboot-certificate-name=")));
-                    }
+                if let Some(t) = &c.signtool
+                    && t != "pesign"
+                {
+                    return Err(fail(format!(
+                        "Cannot provide --signtool={t} with --secureboot-certificate-name="
+                    )));
                 }
                 c.signtool = Some("pesign".into());
             }
         }
     }
     if c.signing_provider.is_some() && c.signtool.as_deref() != Some("systemd-sbsign") {
-        return Err(fail("--signing-provider= can only be used with --signtool=systemd-sbsign"));
+        return Err(fail(
+            "--signing-provider= can only be used with --signtool=systemd-sbsign",
+        ));
     }
     if c.certificate_provider.is_some() && c.signtool.as_deref() != Some("systemd-sbsign") {
-        return Err(fail("--certificate-provider= can only be used with --signtool=systemd-sbsign"));
+        return Err(fail(
+            "--certificate-provider= can only be used with --signtool=systemd-sbsign",
+        ));
     }
     c.sign_kernel = ns.flag("sign_kernel");
     if c.sign_kernel == Some(true) && c.sb_key.is_none() && c.sb_cert_name.is_none() {
@@ -634,7 +1020,9 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
         ));
     }
     c.profile = match resolve_at(ns.get("profile")) {
-        Some(Content::File(f)) => Some(std::fs::read_to_string(&f).map_err(|e| fail(format!("{}: {e}", f.display())))?),
+        Some(Content::File(f)) => {
+            Some(std::fs::read_to_string(&f).map_err(|e| fail(format!("{}: {e}", f.display())))?)
+        }
         Some(Content::Text(t)) => Some(t),
         _ => None,
     };
@@ -658,8 +1046,15 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
         let Some(l) = &c.linux else {
             return Err(fail("--output= must be specified when building a PE addon"));
         };
-        let suffix = if c.sb_key.is_some() || c.sb_cert_name.is_some() { ".efi" } else { ".unsigned.efi" };
-        let name = l.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let suffix = if c.sb_key.is_some() || c.sb_cert_name.is_some() {
+            ".efi"
+        } else {
+            ".unsigned.efi"
+        };
+        let name = l
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         c.output = Some(PathBuf::from(format!("{name}{suffix}")));
     }
     Ok(c)
@@ -667,7 +1062,9 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
 
 pub fn default_stub(efi_arch: &str, linux: bool) -> PathBuf {
     let kind = if linux { "linux" } else { "addon" };
-    let sd = PathBuf::from(format!("/usr/lib/systemd/boot/efi/{kind}{efi_arch}.efi.stub"));
+    let sd = PathBuf::from(format!(
+        "/usr/lib/systemd/boot/efi/{kind}{efi_arch}.efi.stub"
+    ));
     if sd.exists() {
         return sd;
     }
@@ -691,7 +1088,14 @@ impl Blob {
 }
 
 pub fn load(path: &Path) -> Result<Blob, Fail> {
-    let f = File::open(path).map_err(|e| fail(format!("[Errno {}] {}: '{}'", e.raw_os_error().unwrap_or(0), util::strerror(&e), path.display())))?;
+    let f = File::open(path).map_err(|e| {
+        fail(format!(
+            "[Errno {}] {}: '{}'",
+            e.raw_os_error().unwrap_or(0),
+            util::strerror(&e),
+            path.display()
+        ))
+    })?;
     let len = f.metadata()?.len();
     if len == 0 {
         return Ok(Blob::Vec(Vec::new()));
@@ -721,13 +1125,17 @@ fn find_tool(name: &str, fallback: Option<&str>, tools: &[PathBuf]) -> Result<St
     }
     match fallback {
         Some(f) => Ok(f.into()),
-        None => Err(fail(format!("{name}, required for signing, is not installed"))),
+        None => Err(fail(format!(
+            "{name}, required for signing, is not installed"
+        ))),
     }
 }
 
 fn run(cmd: &mut Command) -> Result<(), Fail> {
     eprintln!("+ {}", util::shell_join(cmd));
-    let st = cmd.status().map_err(|e| fail(format!("{}: {e}", cmd.get_program().to_string_lossy())))?;
+    let st = cmd
+        .status()
+        .map_err(|e| fail(format!("{}: {e}", cmd.get_program().to_string_lossy())))?;
     if !st.success() {
         return Err(fail(format!(
             "Command '{}' returned non-zero exit status {}.",
@@ -743,7 +1151,10 @@ fn sign(c: &Config, input: &Path, output: &Path) -> Result<(), Fail> {
         Some("sbsign") => {
             let tool = find_tool("sbsign", None, &c.tools)?;
             let mut cmd = Command::new(tool);
-            cmd.arg("--key").arg(c.sb_key.as_ref().unwrap()).arg("--cert").arg(c.sb_cert.as_ref().unwrap());
+            cmd.arg("--key")
+                .arg(c.sb_key.as_ref().unwrap())
+                .arg("--cert")
+                .arg(c.sb_cert.as_ref().unwrap());
             if let Some(e) = &c.signing_engine {
                 cmd.arg("--engine").arg(e);
             }
@@ -753,12 +1164,23 @@ fn sign(c: &Config, input: &Path, output: &Path) -> Result<(), Fail> {
         Some("pesign") => {
             let tool = find_tool("pesign", None, &c.tools)?;
             let mut cmd = Command::new(tool);
-            cmd.args(["-s", "--force", "-n", &c.sb_certdir, "-c", c.sb_cert_name.as_ref().unwrap()]);
+            cmd.args([
+                "-s",
+                "--force",
+                "-n",
+                &c.sb_certdir,
+                "-c",
+                c.sb_cert_name.as_ref().unwrap(),
+            ]);
             cmd.arg("-i").arg(input).arg("-o").arg(output);
             run(&mut cmd)
         }
         Some("systemd-sbsign") => {
-            let tool = find_tool("systemd-sbsign", Some("/usr/lib/systemd/systemd-sbsign"), &c.tools)?;
+            let tool = find_tool(
+                "systemd-sbsign",
+                Some("/usr/lib/systemd/systemd-sbsign"),
+                &c.tools,
+            )?;
             let mut cmd = Command::new(tool);
             cmd.arg("sign")
                 .arg("--private-key")
@@ -795,8 +1217,14 @@ struct Sec {
 }
 
 fn add_section(list: &mut Vec<Sec>, s: Sec) -> Result<(), Fail> {
-    let start = list.iter().rposition(|x| x.name == ".profile").map_or(0, |i| i + 1);
-    if list[start..].iter().any(|x| x.name == s.name && x.name != ".dtbauto" && x.name != ".efifw") {
+    let start = list
+        .iter()
+        .rposition(|x| x.name == ".profile")
+        .map_or(0, |i| i + 1);
+    if list[start..]
+        .iter()
+        .any(|x| x.name == s.name && x.name != ".dtbauto" && x.name != ".efifw")
+    {
         return Err(fail(format!("Duplicate section {}", s.name)));
     }
     list.push(s);
@@ -807,7 +1235,10 @@ fn check_splash(p: &Path) -> Result<(), Fail> {
     let b = load(p)?;
     let d = b.bytes();
     if d.len() < 26 || &d[0..2] != b"BM" {
-        return Err(fail(format!("cannot identify image file '{}'", p.display())));
+        return Err(fail(format!(
+            "cannot identify image file '{}'",
+            p.display()
+        )));
     }
     let w = i32::from_le_bytes(d[18..22].try_into().unwrap());
     let h = i32::from_le_bytes(d[22..26].try_into().unwrap()).unsigned_abs();
@@ -838,7 +1269,12 @@ fn check_inputs(c: &Config) -> Result<(), Fail> {
             std::fs::read_dir(p).map_err(|e| fail(format!("{}: {e}", p.display())))?;
         } else {
             File::open(p).map_err(|e| {
-                fail(format!("[Errno {}] {}: '{}'", e.raw_os_error().unwrap_or(0), util::strerror(&e), p.display()))
+                fail(format!(
+                    "[Errno {}] {}: '{}'",
+                    e.raw_os_error().unwrap_or(0),
+                    util::strerror(&e),
+                    p.display()
+                ))
             })?;
         }
     }
@@ -865,7 +1301,9 @@ fn join_initrds(paths: &[PathBuf]) -> Result<Option<Blob>, Fail> {
 }
 
 fn read_env_id(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.strip_prefix("ID=")).map(|v| v.trim_matches(['"', '\'']).to_string())
+    text.lines()
+        .find_map(|l| l.strip_prefix("ID="))
+        .map(|v| v.trim_matches(['"', '\'']).to_string())
 }
 
 /// Build a UKI (or addon). Returns the output path.
@@ -881,12 +1319,18 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         let blob = if Pe::parse(blob.bytes()).is_err() {
             match decompress::maybe_decompress(blob.bytes()) {
                 Ok(Some(d)) => {
-                    eprintln!("{} is compressed and cannot be loaded by UEFI, decompressing", l.display());
+                    eprintln!(
+                        "{} is compressed and cannot be loaded by UEFI, decompressing",
+                        l.display()
+                    );
                     Blob::Vec(d)
                 }
                 Ok(None) => blob,
                 Err(_) => {
-                    eprintln!("{} is not a valid PE file and cannot be decompressed either", l.display());
+                    eprintln!(
+                        "{} is not a valid PE file and cannot be decompressed either",
+                        l.display()
+                    );
                     blob
                 }
             }
@@ -910,11 +1354,11 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         }
     }
 
-    if c.uname.is_none() {
-        if let Some((_, lb)) = &linux {
-            eprintln!("Kernel version not specified, starting autodetection 😖.");
-            c.uname = uname::scrape(lb.bytes(), true);
-        }
+    if c.uname.is_none()
+        && let Some((_, lb)) = &linux
+    {
+        eprintln!("Kernel version not specified, starting autodetection 😖.");
+        c.uname = uname::scrape(lb.bytes(), true);
     }
 
     let stub_path = c.stub.clone().expect("stub");
@@ -947,12 +1391,24 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
 
     let mut secs: Vec<Sec> = Vec::new();
     if let Some(p) = c.profile.as_ref().filter(|_| c.join_profiles.is_empty()) {
-        add_section(&mut secs, Sec { name: ".profile".into(), blob: Blob::Vec(p.clone().into_bytes()) })?;
+        add_section(
+            &mut secs,
+            Sec {
+                name: ".profile".into(),
+                blob: Blob::Vec(p.clone().into_bytes()),
+            },
+        )?;
     }
     let push = |secs: &mut Vec<Sec>, name: &str, b: Option<Blob>| -> Result<(), Fail> {
         // ukify skips empty contents (falsy)
         if let Some(b) = b {
-            add_section(secs, Sec { name: name.into(), blob: b })?;
+            add_section(
+                secs,
+                Sec {
+                    name: name.into(),
+                    blob: b,
+                },
+            )?;
         }
         Ok(())
     };
@@ -965,14 +1421,37 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
     };
     push(&mut secs, ".osrel", nonempty(&c.os_release)?)?;
     push(&mut secs, ".cmdline", nonempty(&c.cmdline)?)?;
-    push(&mut secs, ".dtb", c.devicetree.as_deref().map(load).transpose()?)?;
+    push(
+        &mut secs,
+        ".dtb",
+        c.devicetree.as_deref().map(load).transpose()?,
+    )?;
     for d in &c.devicetree_auto {
         push(&mut secs, ".dtbauto", Some(load(d)?))?;
     }
-    push(&mut secs, ".hwids", hwids.filter(|h| !h.is_empty()).map(Blob::Vec))?;
-    push(&mut secs, ".uname", c.uname.clone().filter(|u| !u.is_empty()).map(|u| Blob::Vec(u.into_bytes())))?;
-    push(&mut secs, ".splash", c.splash.as_deref().map(load).transpose()?)?;
-    push(&mut secs, ".pcrpkey", c.pcrpkey.as_deref().map(load).transpose()?)?;
+    push(
+        &mut secs,
+        ".hwids",
+        hwids.filter(|h| !h.is_empty()).map(Blob::Vec),
+    )?;
+    push(
+        &mut secs,
+        ".uname",
+        c.uname
+            .clone()
+            .filter(|u| !u.is_empty())
+            .map(|u| Blob::Vec(u.into_bytes())),
+    )?;
+    push(
+        &mut secs,
+        ".splash",
+        c.splash.as_deref().map(load).transpose()?,
+    )?;
+    push(
+        &mut secs,
+        ".pcrpkey",
+        c.pcrpkey.as_deref().map(load).transpose()?,
+    )?;
     let linux_bytes_for_sbat: Option<Vec<u8>> = None;
     let _ = linux_bytes_for_sbat;
     let linux_path = linux.as_ref().map(|(p, _)| p.clone());
@@ -986,18 +1465,32 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
     };
     push(&mut secs, ".initrd", initrd)?;
     for fw in &c.efifw {
-        push(&mut secs, ".efifw", Some(Blob::Vec(sections::parse_efifw_dir(fw).map_err(fail)?)))?;
+        push(
+            &mut secs,
+            ".efifw",
+            Some(Blob::Vec(sections::parse_efifw_dir(fw).map_err(fail)?)),
+        )?;
     }
-    push(&mut secs, ".ucode", c.microcode.as_deref().map(load).transpose()?)?;
+    push(
+        &mut secs,
+        ".ucode",
+        c.microcode.as_deref().map(load).transpose()?,
+    )?;
 
     for spec in &c.sections {
         let mut it = spec.split(':');
         let (name, contents) = match (it.next(), it.next(), it.next()) {
             (Some(n), Some(v), None) => (n, v),
             (Some(_), Some(_), Some(_)) => {
-                return Err(fail(format!("Cannot parse section spec (extraneous parameters): '{spec}'")));
+                return Err(fail(format!(
+                    "Cannot parse section spec (extraneous parameters): '{spec}'"
+                )));
             }
-            _ => return Err(fail(format!("Cannot parse section spec (name or contents missing): '{spec}'"))),
+            _ => {
+                return Err(fail(format!(
+                    "Cannot parse section spec (name or contents missing): '{spec}'"
+                )));
+            }
         };
         if !name.is_ascii() || name.chars().any(|ch| ch.is_control()) {
             return Err(fail(format!("Bad section name: '{name}'")));
@@ -1009,36 +1502,72 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
             Some(p) => load(Path::new(p))?,
             None => Blob::Vec(contents.as_bytes().to_vec()),
         };
-        add_section(&mut secs, Sec { name: name.into(), blob })?;
+        add_section(
+            &mut secs,
+            Sec {
+                name: name.into(),
+                blob,
+            },
+        )?;
     }
 
     if !c.join_profiles.is_empty() || c.profile.is_none() {
         let (pes, default): (Vec<(&Path, &[u8])>, &str) = match linux_idx {
             Some(i) => (
-                vec![(stub_path.as_path(), stub.bytes()), (linux_path.as_deref().unwrap(), secs[i].blob.bytes())],
+                vec![
+                    (stub_path.as_path(), stub.bytes()),
+                    (linux_path.as_deref().unwrap(), secs[i].blob.bytes()),
+                ],
                 STUB_SBAT,
             ),
             None => (vec![], ADDON_SBAT),
         };
-        let texts = if c.sbat.is_empty() { vec![default.to_string()] } else { c.sbat.clone() };
+        let texts = if c.sbat.is_empty() {
+            vec![default.to_string()]
+        } else {
+            c.sbat.clone()
+        };
         let merged = sections::merge_sbat(&pes, &texts)?;
-        add_section(&mut secs, Sec { name: ".sbat".into(), blob: Blob::Vec(merged.into_bytes()) })?;
+        add_section(
+            &mut secs,
+            Sec {
+                name: ".sbat".into(),
+                blob: Blob::Vec(merged.into_bytes()),
+            },
+        )?;
     }
     if let (Some(p), false) = (&c.profile, c.join_profiles.is_empty()) {
-        add_section(&mut secs, Sec { name: ".profile".into(), blob: Blob::Vec(p.clone().into_bytes()) })?;
+        add_section(
+            &mut secs,
+            Sec {
+                name: ".profile".into(),
+                blob: Blob::Vec(p.clone().into_bytes()),
+            },
+        )?;
     }
 
     // Additional profiles
-    let mut to_import = vec![".linux", ".osrel", ".cmdline", ".initrd", ".efifw", ".ucode", ".splash", ".dtb", ".uname", ".sbat", ".profile"];
+    let mut to_import = vec![
+        ".linux", ".osrel", ".cmdline", ".initrd", ".efifw", ".ucode", ".splash", ".dtb", ".uname",
+        ".sbat", ".profile",
+    ];
     if c.os_release.is_none() {
         to_import.retain(|n| *n != ".osrel");
     }
     for prof in &c.join_profiles {
         let b = load(prof)?;
         let pe = Pe::parse(b.bytes()).map_err(|e| fail(format!("{}: {e}", prof.display())))?;
-        let names: Vec<&str> = pe.sections.iter().map(|s| s.name.as_str()).filter(|n| to_import.contains(n)).collect();
+        let names: Vec<&str> = pe
+            .sections
+            .iter()
+            .map(|s| s.name.as_str())
+            .filter(|n| to_import.contains(n))
+            .collect();
         if names.is_empty() {
-            return Err(fail(format!("Found no valid sections in PE profile binary {}", prof.display())));
+            return Err(fail(format!(
+                "Found no valid sections in PE profile binary {}",
+                prof.display()
+            )));
         }
         if names[0] != ".profile" {
             return Err(fail(format!(
@@ -1048,20 +1577,50 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
             )));
         }
         if names.iter().filter(|n| **n == ".profile").count() > 1 {
-            return Err(fail(format!("Profile PE binary {} contains multiple .profile sections", prof.display())));
+            return Err(fail(format!(
+                "Profile PE binary {} contains multiple .profile sections",
+                prof.display()
+            )));
         }
-        for s in pe.sections.iter().filter(|s| to_import.contains(&s.name.as_str())) {
+        for s in pe
+            .sections
+            .iter()
+            .filter(|s| to_import.contains(&s.name.as_str()))
+        {
             let data = pe.section_data(b.bytes(), s).to_vec();
-            eprintln!("Copying section '{}' from '{}': {} bytes", s.name, prof.display(), data.len());
-            add_section(&mut secs, Sec { name: s.name.clone(), blob: Blob::Vec(data) })?;
+            eprintln!(
+                "Copying section '{}' from '{}': {} bytes",
+                s.name,
+                prof.display(),
+                data.len()
+            );
+            add_section(
+                &mut secs,
+                Sec {
+                    name: s.name.clone(),
+                    blob: Blob::Vec(data),
+                },
+            )?;
         }
     }
     let _ = read_env_id;
 
-    let unsigned_out = if sign_args { tmpdir.path().join("uki") } else { output.clone() };
-    let new: Vec<NewSection> = secs.iter().map(|s| NewSection::new(s.name.clone(), Data::Borrowed(s.blob.bytes()))).collect();
-    let image = ukigen_pe::add_sections(stub.bytes(), new, false).map_err(|e| fail(e.to_string()))?;
-    util::write_atomic(&unsigned_out, |w| image.write_to(w), c.durable && !sign_args)?;
+    let unsigned_out = if sign_args {
+        tmpdir.path().join("uki")
+    } else {
+        output.clone()
+    };
+    let new: Vec<NewSection> = secs
+        .iter()
+        .map(|s| NewSection::new(s.name.clone(), Data::Borrowed(s.blob.bytes())))
+        .collect();
+    let image =
+        ukigen_pe::add_sections(stub.bytes(), new, false).map_err(|e| fail(e.to_string()))?;
+    util::write_atomic(
+        &unsigned_out,
+        |w| image.write_to(w),
+        c.durable && !sign_args,
+    )?;
     drop(image);
 
     if sign_args {
@@ -1069,7 +1628,11 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         util::chmod_exec_umask(&output)?;
     }
     if !c.quiet {
-        eprintln!("Wrote {} {}", if sign_args { "signed" } else { "unsigned" }, output.display());
+        eprintln!(
+            "Wrote {} {}",
+            if sign_args { "signed" } else { "unsigned" },
+            output.display()
+        );
     }
     Ok(output)
 }
@@ -1102,7 +1665,11 @@ struct OutSpec {
 fn parse_output_spec(s: &str) -> Result<OutSpec, Fail> {
     let err = || fail(format!("Cannot parse section spec: '{s}'"));
     let (name, rest) = s.split_once(':').ok_or_else(err)?;
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    {
         return Err(err());
     }
     let (mode, out) = match rest.split_once('@') {
@@ -1113,7 +1680,11 @@ fn parse_output_spec(s: &str) -> Result<OutSpec, Fail> {
     if mode != "text" && mode != "binary" {
         return Err(err());
     }
-    Ok(OutSpec { name: name.into(), mode: mode.into(), out })
+    Ok(OutSpec {
+        name: name.into(),
+        mode: mode.into(),
+        out,
+    })
 }
 
 fn py_json_str(s: &str) -> String {
@@ -1151,7 +1722,12 @@ enum J {
 
 fn dump(j: &J, indent: Option<usize>, level: usize, out: &mut String) {
     let (nl, pad, pad_in, sep) = match indent {
-        Some(n) => ("\n", " ".repeat(n * level), " ".repeat(n * (level + 1)), ","),
+        Some(n) => (
+            "\n",
+            " ".repeat(n * level),
+            " ".repeat(n * (level + 1)),
+            ",",
+        ),
         None => ("", String::new(), String::new(), ", "),
     };
     match j {
@@ -1222,7 +1798,11 @@ fn add_to_profile(p: &mut Vec<(String, J)>, name: &str, desc: J) {
 }
 
 pub fn inspect(c: &Config) -> Result<(), Fail> {
-    let specs: Vec<OutSpec> = c.sections.iter().map(|s| parse_output_spec(s)).collect::<Result<_, _>>()?;
+    let specs: Vec<OutSpec> = c
+        .sections
+        .iter()
+        .map(|s| parse_output_spec(s))
+        .collect::<Result<_, _>>()?;
     let emit_json = c.json != "off";
     let indent = if c.json == "pretty" { Some(4) } else { None };
     for file in &c.files {
@@ -1239,16 +1819,25 @@ pub fn inspect(c: &Config) -> Result<(), Fail> {
                 in_profile = true;
             }
             let spec = specs.iter().find(|x| x.name == name);
-            let default = DEFAULT_SHOW.iter().find(|(n, _)| *n == name).map(|(_, m)| *m);
+            let default = DEFAULT_SHOW
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, m)| *m);
             let force = emit_json && name == ".profile";
             let show = force || spec.is_some() || c.all || (default.is_some() && specs.is_empty());
             if !show {
                 continue;
             }
-            let ttype = spec.map(|x| x.mode.as_str()).or(default).unwrap_or("binary");
+            let ttype = spec
+                .map(|x| x.mode.as_str())
+                .or(default)
+                .unwrap_or("binary");
             let data = pe.section_data(d, s);
             let digest = hex(&Sha256::digest(data));
-            let mut desc = vec![("size".to_string(), J::Int(data.len())), ("sha256".to_string(), J::Str(digest.clone()))];
+            let mut desc = vec![
+                ("size".to_string(), J::Int(data.len())),
+                ("sha256".to_string(), J::Str(digest.clone())),
+            ];
             let mut text = None;
             if ttype == "text" {
                 let end = data.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1);
@@ -1268,17 +1857,34 @@ pub fn inspect(c: &Config) -> Result<(), Fail> {
             if !emit_json {
                 println!("{name}:\n  size: {} bytes\n  sha256: {digest}", data.len());
                 if let Some(t) = text {
-                    let body: Vec<String> = t.trim_end().lines().map(|l| if l.is_empty() { String::new() } else { format!("    {l}") }).collect();
+                    let body: Vec<String> = t
+                        .trim_end()
+                        .lines()
+                        .map(|l| {
+                            if l.is_empty() {
+                                String::new()
+                            } else {
+                                format!("    {l}")
+                            }
+                        })
+                        .collect();
                     println!("  text:\n{}", body.join("\n"));
                 }
             } else {
-                let target = if in_profile { profiles.last_mut().unwrap() } else { &mut base };
+                let target = if in_profile {
+                    profiles.last_mut().unwrap()
+                } else {
+                    &mut base
+                };
                 add_to_profile(target, name, J::Obj(desc));
             }
         }
         if emit_json {
             if !profiles.is_empty() {
-                base.push(("_profiles".into(), J::List(profiles.into_iter().map(J::Obj).collect())));
+                base.push((
+                    "_profiles".into(),
+                    J::List(profiles.into_iter().map(J::Obj).collect()),
+                ));
             }
             let mut out = String::new();
             dump(&J::Obj(base), indent, 0, &mut out);
@@ -1309,7 +1915,9 @@ pub fn main(prog: &str, args: &[String]) -> i32 {
             if ns.positional.len() != 2 {
                 return Err(usage("completion requires exactly one shell: bash, zsh"));
             }
-            return Err(fail("shell completion is not supported in this version of ukigen"));
+            return Err(fail(
+                "shell completion is not supported in this version of ukigen",
+            ));
         }
         let mut c = finalize(ns)?;
         if c.summary {
@@ -1353,7 +1961,18 @@ mod tests {
 
     #[test]
     fn parses_ukify_syntax() {
-        let n = ns(&["build", "--linux=/k", "--initrd", "/a", "--initrd=/b", "-o", "out.efi", "--cmdline", "@/c", "--no-sign-kernel"]);
+        let n = ns(&[
+            "build",
+            "--linux=/k",
+            "--initrd",
+            "/a",
+            "--initrd=/b",
+            "-o",
+            "out.efi",
+            "--cmdline",
+            "@/c",
+            "--no-sign-kernel",
+        ]);
         assert_eq!(n.positional, ["build"]);
         assert_eq!(n.get("linux"), Some("/k"));
         assert_eq!(n.list("initrd"), ["/a", "/b"]);
@@ -1368,7 +1987,10 @@ mod tests {
     fn rejects_bad_choice_and_unknown() {
         assert!(parse_args(&s(&["--efi-arch", "z80"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
-        assert!(matches!(parse_args(&s(&["--linux"])), Err(Fail { code: 2, .. })));
+        assert!(matches!(
+            parse_args(&s(&["--linux"])),
+            Err(Fail { code: 2, .. })
+        ));
     }
 
     #[test]
@@ -1382,7 +2004,17 @@ mod tests {
 
     #[test]
     fn cmdline_whitespace_collapsed() {
-        let mut n = ns(&["build", "--linux", "/k", "--cmdline", "  a   b\n c ", "--efi-arch", "x64", "--os-release", ""]);
+        let mut n = ns(&[
+            "build",
+            "--linux",
+            "/k",
+            "--cmdline",
+            "  a   b\n c ",
+            "--efi-arch",
+            "x64",
+            "--os-release",
+            "",
+        ]);
         n.set("config", "/dev/null".into());
         let c = finalize(n).unwrap();
         assert!(matches!(c.cmdline, Some(Content::Text(ref t)) if t == "a b c"));
@@ -1392,7 +2024,10 @@ mod tests {
 
     #[test]
     fn json_dump_matches_python() {
-        let j = J::Obj(vec![("a".into(), J::Int(1)), ("b".into(), J::Str("é\n".into()))]);
+        let j = J::Obj(vec![
+            ("a".into(), J::Int(1)),
+            ("b".into(), J::Str("é\n".into())),
+        ]);
         let mut o = String::new();
         dump(&j, None, 0, &mut o);
         assert_eq!(o, "{\"a\": 1, \"b\": \"\\u00e9\\n\"}");

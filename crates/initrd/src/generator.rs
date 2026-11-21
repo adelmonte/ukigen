@@ -6,13 +6,13 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::config::{parse_comma_list, parse_duration, UserConfig};
+use crate::config::{UserConfig, parse_comma_list, parse_duration};
 use crate::extras;
-use crate::image::{dir, Image, FIRMWARE_DIR};
+use crate::image::{FIRMWARE_DIR, Image, dir};
 use crate::initcfg::{InitConfig, InitNetwork};
 use crate::kmod::{self, HostInfo, Kmod};
 use crate::log::{debug, warning};
-use crate::{cpio, strerror, Error};
+use crate::{Error, cpio, strerror};
 
 pub const DEFAULT_MODULES: &[&str] = &[
     "kernel/fs/",
@@ -132,7 +132,9 @@ fn iface_mac(name: &str) -> Option<[u8; 6]> {
 }
 
 pub fn kernel_release() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default()
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
@@ -143,14 +145,20 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         u = UserConfig::parse(&data)?;
         if let Some(n) = &u.network {
             if n.dhcp && (!n.ip.is_empty() || !n.gateway.is_empty()) {
-                return Err(Error::msg("config: option network.(ip|gateway) cannot be used together with network.dhcp"));
+                return Err(Error::msg(
+                    "config: option network.(ip|gateway) cannot be used together with network.dhcp",
+                ));
             }
             if !n.ssh_host_key.is_empty() || !n.ssh_authorized_keys.is_empty() {
                 if n.ssh_host_key.is_empty() || n.ssh_authorized_keys.is_empty() {
-                    return Err(Error::msg("config: network.ssh_host_key and network.ssh_authorized_keys must both be set"));
+                    return Err(Error::msg(
+                        "config: network.ssh_host_key and network.ssh_authorized_keys must both be set",
+                    ));
                 }
                 if !n.dhcp && n.ip.is_empty() {
-                    return Err(Error::msg("config: network.ssh_* requires network.dhcp or network.ip"));
+                    return Err(Error::msg(
+                        "config: network.ssh_* requires network.dhcp or network.ip",
+                    ));
                 }
             }
         }
@@ -187,7 +195,11 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         enable_virtual_console: u.enable_virtual_console,
         vconsole_path: String::new(),
         locale_path: String::new(),
-        crypttab_file: if flags.crypttab.is_empty() { u.crypttab_path.clone() } else { flags.crypttab.clone() },
+        crypttab_file: if flags.crypttab.is_empty() {
+            u.crypttab_path.clone()
+        } else {
+            flags.crypttab.clone()
+        },
         enable_fido2: u.enable_fido2,
         serialize_tokens: false,
         token_timeout: 0,
@@ -210,7 +222,8 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
                 c.net_interfaces.push(m);
                 continue;
             }
-            let m = iface_mac(&iface).ok_or_else(|| Error::msg(format!("invalid network interface: {iface}")))?;
+            let m = iface_mac(&iface)
+                .ok_or_else(|| Error::msg(format!("invalid network interface: {iface}")))?;
             c.net_interfaces.push(m);
         }
         if !n.ssh_authorized_keys.is_empty() {
@@ -223,14 +236,25 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
                     ));
                 }
             }
-            c.ssh_host_key = std::fs::read_to_string(&n.ssh_host_key)
-                .map_err(|e| Error::msg(format!("network.ssh_host_key: open {}: {}", n.ssh_host_key, strerror(&e))))?;
+            c.ssh_host_key = std::fs::read_to_string(&n.ssh_host_key).map_err(|e| {
+                Error::msg(format!(
+                    "network.ssh_host_key: open {}: {}",
+                    n.ssh_host_key,
+                    strerror(&e)
+                ))
+            })?;
             let ak = std::fs::read_to_string(&n.ssh_authorized_keys).map_err(|e| {
-                Error::msg(format!("network.ssh_authorized_keys: open {}: {}", n.ssh_authorized_keys, strerror(&e)))
+                Error::msg(format!(
+                    "network.ssh_authorized_keys: open {}: {}",
+                    n.ssh_authorized_keys,
+                    strerror(&e)
+                ))
             })?;
             if !ak.lines().any(|l| {
                 let l = l.trim();
-                !l.is_empty() && !l.starts_with('#') && (l.contains("ssh-") || l.contains("ecdsa-") || l.contains("sk-"))
+                !l.is_empty()
+                    && !l.starts_with('#')
+                    && (l.contains("ssh-") || l.contains("ecdsa-") || l.contains("sk-"))
             }) {
                 return Err(Error::msg(format!(
                     "network.ssh_authorized_keys: {} contains no SSH public keys",
@@ -242,7 +266,8 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         }
     }
     if !u.mount_timeout.is_empty() {
-        let d = parse_duration(&u.mount_timeout).map_err(|e| Error::msg(format!("Unable to parse mount timeout value: {e}")))?;
+        let d = parse_duration(&u.mount_timeout)
+            .map_err(|e| Error::msg(format!("Unable to parse mount timeout value: {e}")))?;
         c.timeout_secs = (d / 1_000_000_000) as i64;
     }
     if !flags.compression.is_empty() {
@@ -251,7 +276,11 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
     if c.compression.is_empty() {
         c.compression = "zstd".into();
     }
-    c.kernel_version = if flags.kernel_version.is_empty() { kernel_release() } else { flags.kernel_version.clone() };
+    c.kernel_version = if flags.kernel_version.is_empty() {
+        kernel_release()
+    } else {
+        flags.kernel_version.clone()
+    };
     c.modules_dir = if flags.modules_dir.is_empty() {
         PathBuf::from(format!("/usr/lib/modules/{}", c.kernel_version))
     } else {
@@ -268,19 +297,37 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
     for (name, val, dst) in [
         ("token_timeout", &u.token_timeout, &mut c.token_timeout),
         ("pin_delay", &u.pin_delay, &mut c.pin_delay),
-        ("serialize_tokens.clevis_timeout", &st.clevis_timeout, &mut c.clevis_timeout),
-        ("serialize_tokens.tpm2_timeout", &st.tpm2_timeout, &mut c.tpm2_timeout),
-        ("serialize_tokens.fido2_timeout", &st.fido2_timeout, &mut c.fido2_timeout),
+        (
+            "serialize_tokens.clevis_timeout",
+            &st.clevis_timeout,
+            &mut c.clevis_timeout,
+        ),
+        (
+            "serialize_tokens.tpm2_timeout",
+            &st.tpm2_timeout,
+            &mut c.tpm2_timeout,
+        ),
+        (
+            "serialize_tokens.fido2_timeout",
+            &st.fido2_timeout,
+            &mut c.fido2_timeout,
+        ),
     ] {
         if val.is_empty() {
             continue;
         }
-        let d = parse_duration(val).map_err(|e| Error::msg(format!("config: unable to parse {name} value {val:?}: {e}")))?;
+        let d = parse_duration(val).map_err(|e| {
+            Error::msg(format!("config: unable to parse {name} value {val:?}: {e}"))
+        })?;
         if d <= 0 {
-            return Err(Error::msg(format!("config: {name} must be positive, got {val:?}")));
+            return Err(Error::msg(format!(
+                "config: {name} must be positive, got {val:?}"
+            )));
         }
         if d < 1_000_000_000 {
-            return Err(Error::msg(format!("config: {name} must be at least 1s, got {val:?}")));
+            return Err(Error::msg(format!(
+                "config: {name} must be at least 1s, got {val:?}"
+            )));
         }
         *dst = (d / 1_000_000_000) as i64;
     }
@@ -299,10 +346,16 @@ fn find_fw_file(fw: &str) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-fn append_firmware<W: Write>(img: &mut Image<W>, module: &str, fws: &[String]) -> Result<(), Error> {
+fn append_firmware<W: Write>(
+    img: &mut Image<W>,
+    module: &str,
+    fws: &[String],
+) -> Result<(), Error> {
     for fw in fws {
         match find_fw_file(fw)? {
-            None => debug(&format!("module {module} depends on firmware {fw} but the firmware file does not exist")),
+            None => debug(&format!(
+                "module {module} depends on firmware {fw} but the firmware file does not exist"
+            )),
             Some(p) => img.append_file(&p)?,
         }
     }
@@ -311,8 +364,16 @@ fn append_firmware<W: Write>(img: &mut Image<W>, module: &str, fws: &[String]) -
 
 fn add_modules_to_image<W: Write>(k: &Kmod, img: &mut Image<W>) -> Result<(), Error> {
     let builtin_fw = k.builtin_firmware()?;
-    let mut builtin: Vec<&String> = k.required.iter().filter(|m| k.builtin.contains(*m)).collect();
-    let mut loadable: Vec<&String> = k.required.iter().filter(|m| !k.builtin.contains(*m)).collect();
+    let mut builtin: Vec<&String> = k
+        .required
+        .iter()
+        .filter(|m| k.builtin.contains(*m))
+        .collect();
+    let mut loadable: Vec<&String> = k
+        .required
+        .iter()
+        .filter(|m| !k.builtin.contains(*m))
+        .collect();
     builtin.sort();
     loadable.sort();
     for m in &builtin {
@@ -326,16 +387,21 @@ fn add_modules_to_image<W: Write>(k: &Kmod, img: &mut Image<W>) -> Result<(), Er
     let results: Vec<std::sync::Mutex<Option<Result<(Vec<u8>, Vec<String>), Error>>>> =
         (0..n).map(|_| std::sync::Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4).min(n.max(1));
+    let workers = std::thread::available_parallelism()
+        .map(|x| x.get())
+        .unwrap_or(4)
+        .min(n.max(1));
     std::thread::scope(|s| {
         for _ in 0..workers {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= n {
-                    break;
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    let r = k.read_module(loadable[i]);
+                    *results[i].lock().unwrap() = Some(r);
                 }
-                let r = k.read_module(loadable[i]);
-                *results[i].lock().unwrap() = Some(r);
             });
         }
     });
@@ -346,7 +412,9 @@ fn add_modules_to_image<W: Write>(k: &Kmod, img: &mut Image<W>) -> Result<(), Er
     }
     for m in &k.host_modules {
         if !k.required.contains(m) {
-            debug(&format!("module '{m}' currently used at the host but was not added to the image"));
+            debug(&format!(
+                "module '{m}' currently used at the host but was not added to the image"
+            ));
         }
     }
     Ok(())
@@ -380,11 +448,22 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
     let mut img = Image::new(w, &conf.compression, conf.strip)?;
     append_compat_symlinks(&mut img)?;
 
-    let init = std::fs::read(&conf.init_binary).map_err(|e| Error::msg(format!("{}: open {}: {}", conf.init_binary, conf.init_binary, strerror(&e))))?;
+    let init = std::fs::read(&conf.init_binary).map_err(|e| {
+        Error::msg(format!(
+            "{}: open {}: {}",
+            conf.init_binary,
+            conf.init_binary,
+            strerror(&e)
+        ))
+    })?;
     img.append_content("/init", 0o755, &init)?;
 
     let explicit = !conf.crypttab_file.is_empty();
-    let crypttab = if explicit { conf.crypttab_file.clone() } else { "/etc/crypttab".into() };
+    let crypttab = if explicit {
+        conf.crypttab_file.clone()
+    } else {
+        "/etc/crypttab".into()
+    };
     match extras::append_crypttab(&mut img, &crypttab) {
         Ok(true) => conf.enable_fido2 = true,
         Ok(false) => {}
@@ -396,21 +475,40 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         )),
         Err(e) => return Err(Error::msg(e.to_string())),
     }
-    if conf.extra_files.iter().any(|f| Path::new(f).file_name().is_some_and(|n| n == "fido2-assert")) {
-        warning("extra_files: fido2-assert is deprecated — use enable_fido2: true in /etc/booster.yaml instead");
+    if conf.extra_files.iter().any(|f| {
+        Path::new(f)
+            .file_name()
+            .is_some_and(|n| n == "fido2-assert")
+    }) {
+        warning(
+            "extra_files: fido2-assert is deprecated — use enable_fido2: true in /etc/booster.yaml instead",
+        );
         conf.enable_fido2 = true;
     }
     if conf.enable_fido2 {
         let plugin = crate::image::join(&dir(&conf.init_binary), "fido2plugin.so");
-        let content = std::fs::read(&plugin).map_err(|e| Error::msg(format!("fido2 plugin {plugin}: open {plugin}: {}", strerror(&e))))?;
+        let content = std::fs::read(&plugin).map_err(|e| {
+            Error::msg(format!(
+                "fido2 plugin {plugin}: open {plugin}: {}",
+                strerror(&e)
+            ))
+        })?;
         img.append_content("/usr/lib/booster/fido2plugin.so", 0o755, &content)
             .map_err(|e| Error::msg(format!("fido2 plugin: {e}")))?;
     }
     img.append_extra_files(&conf.extra_files)?;
 
     // booster reads host modules even in universal mode (filtering is skipped later)
-    let host = HostInfo { host_modules: kmod::read_host_modules(&conf.kernel_version)?, modprobe_options: kmod::read_modprobe_options()? };
-    let mut k = Kmod::new(conf.universal, &conf.kernel_version, &conf.modules_dir, host)?;
+    let host = HostInfo {
+        host_modules: kmod::read_host_modules(&conf.kernel_version)?,
+        modprobe_options: kmod::read_modprobe_options()?,
+    };
+    let mut k = Kmod::new(
+        conf.universal,
+        &conf.kernel_version,
+        &conf.modules_dir,
+        host,
+    )?;
     k.activate_modules(true, false, DEFAULT_MODULES)?;
     k.activate_modules(false, true, &conf.modules)?;
     k.activate_modules(false, true, &conf.modules_force_load)?;
@@ -420,7 +518,18 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         k.activate_modules(true, false, &["kernel/drivers/net/ethernet/"])?;
     }
     if conf.enable_lvm {
-        k.activate_modules(false, false, &["dm_mod", "dm_snapshot", "dm_mirror", "dm_cache", "dm_cache_smq", "dm_thin_pool"])?;
+        k.activate_modules(
+            false,
+            false,
+            &[
+                "dm_mod",
+                "dm_snapshot",
+                "dm_mirror",
+                "dm_cache",
+                "dm_cache_smq",
+                "dm_thin_pool",
+            ],
+        )?;
         conf.modules_force_load.push("dm_mod".into());
         img.append_extra_files(&["lvm"])?;
     }
@@ -428,7 +537,11 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         k.activate_modules(true, true, &["kernel/drivers/md/"])?;
         conf.modules_force_load.push("md_mod".into());
         img.append_extra_files(&["mdadm"])?;
-        let p = if conf.mdraid_config_path.is_empty() { "/etc/mdadm.conf".to_string() } else { conf.mdraid_config_path.clone() };
+        let p = if conf.mdraid_config_path.is_empty() {
+            "/etc/mdadm.conf".to_string()
+        } else {
+            conf.mdraid_config_path.clone()
+        };
         let content = read_file_err(&p)?;
         img.append_content("/etc/mdadm.conf", 0o644, &content)?;
     }
@@ -442,11 +555,18 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         }
         if !conf.universal {
             let gpu = extras::detect_host_gpu_modules();
-            let missing: Vec<&String> = gpu.iter().filter(|m| !conf.modules_force_load.contains(m)).collect();
+            let missing: Vec<&String> = gpu
+                .iter()
+                .filter(|m| !conf.modules_force_load.contains(m))
+                .collect();
             if !missing.is_empty() {
                 warning(&format!(
                     "plymouth: GPU driver(s) [{}] detected but not in modules_force_load — disabling Plymouth to prevent boot hang. Add to modules_force_load in booster.yaml to enable Plymouth.",
-                    missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")
+                    missing
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 ));
                 conf.enable_plymouth = false;
             }
@@ -456,11 +576,17 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         k.activate_modules(false, true, &["zfs"])?;
         conf.modules_force_load.push("zfs".into());
         img.append_extra_files(&["zpool", "zfs"])?;
-        let p = if conf.zfs_cache_path.is_empty() { "/etc/zfs/zpool.cache".to_string() } else { conf.zfs_cache_path.clone() };
+        let p = if conf.zfs_cache_path.is_empty() {
+            "/etc/zfs/zpool.cache".to_string()
+        } else {
+            conf.zfs_cache_path.clone()
+        };
         let content = read_file_err(&p)?;
         img.append_content("/etc/zfs/zpool.cache", 0o644, &content)?;
         match img.append_file("/etc/default/zfs") {
-            Err(e) if e.0.contains("no such file or directory") => debug(&format!("Adding /etc/default/zfs to the image: {e}")),
+            Err(e) if e.0.contains("no such file or directory") => {
+                debug(&format!("Adding /etc/default/zfs to the image: {e}"))
+            }
             other => other?,
         }
     }
@@ -474,7 +600,11 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
     let aliases = if conf.append_all_modaliases {
         k.aliases.clone()
     } else {
-        let dev = if conf.universal { Default::default() } else { kmod::read_device_aliases()? };
+        let dev = if conf.universal {
+            Default::default()
+        } else {
+            kmod::read_device_aliases()?
+        };
         k.filter_aliases_for_required(&dev)?
     };
     let mut aliases = aliases;
@@ -490,7 +620,11 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
     k.filter_modprobe_for_required();
 
     let vconsole = if conf.enable_virtual_console {
-        Some(extras::enable_virtual_console(&mut img, &conf.vconsole_path, &conf.locale_path)?)
+        Some(extras::enable_virtual_console(
+            &mut img,
+            &conf.vconsole_path,
+            &conf.locale_path,
+        )?)
     } else {
         None
     };
@@ -498,10 +632,22 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
     let mut ic = InitConfig {
         mount_timeout: conf.timeout_secs,
         kernel: conf.kernel_version.clone(),
-        module_dependencies: k.dependencies.iter().map(|(a, b)| (a.clone(), b.clone())).collect(),
-        module_post_dependencies: k.post_dependencies.iter().map(|(a, b)| (a.clone(), b.clone())).collect(),
+        module_dependencies: k
+            .dependencies
+            .iter()
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .collect(),
+        module_post_dependencies: k
+            .post_dependencies
+            .iter()
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .collect(),
         modules_force_load: k.select_non_builtin(&conf.modules_force_load),
-        modprobe_options: k.modprobe_options.iter().map(|(a, b)| (a.clone(), b.clone())).collect::<BTreeMap<_, _>>(),
+        modprobe_options: k
+            .modprobe_options
+            .iter()
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .collect::<BTreeMap<_, _>>(),
         builtin_modules: k.builtin.iter().cloned().collect(),
         virtual_console: vconsole,
         enable_lvm: conf.enable_lvm,
@@ -518,7 +664,12 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         network: None,
     };
     match conf.net_type {
-        NetType::Dhcp => ic.network = Some(InitNetwork { dhcp: true, ..Default::default() }),
+        NetType::Dhcp => {
+            ic.network = Some(InitNetwork {
+                dhcp: true,
+                ..Default::default()
+            })
+        }
         NetType::Static => {
             ic.network = Some(InitNetwork {
                 ip: conf.net_ip.clone(),
@@ -529,17 +680,17 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         }
         NetType::Off => {}
     }
-    if !conf.net_interfaces.is_empty() {
-        if let Some(n) = ic.network.as_mut() {
-            n.interfaces = conf.net_interfaces.clone();
-        }
+    if !conf.net_interfaces.is_empty()
+        && let Some(n) = ic.network.as_mut()
+    {
+        n.interfaces = conf.net_interfaces.clone();
     }
-    if !conf.ssh_host_key.is_empty() {
-        if let Some(n) = ic.network.as_mut() {
-            n.ssh_host_key = conf.ssh_host_key.clone();
-            n.ssh_authorized_keys = conf.ssh_authorized_keys.clone();
-            n.ssh_listen = conf.ssh_listen.clone();
-        }
+    if !conf.ssh_host_key.is_empty()
+        && let Some(n) = ic.network.as_mut()
+    {
+        n.ssh_host_key = conf.ssh_host_key.clone();
+        n.ssh_authorized_keys = conf.ssh_authorized_keys.clone();
+        n.ssh_listen = conf.ssh_listen.clone();
     }
     img.append_content("/etc/booster.init.yaml", 0o644, ic.to_yaml().as_bytes())?;
 
@@ -564,7 +715,10 @@ pub fn generate_to_file(conf: &mut GenConfig) -> Result<(), Error> {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = out
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = parent.join(format!(".{name}{}", std::process::id()));
     let f = std::fs::OpenOptions::new()
         .write(true)

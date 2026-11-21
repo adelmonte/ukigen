@@ -8,12 +8,17 @@ use std::process::Command;
 
 use crate::compress::Compressor;
 use crate::cpio::{self, Writer};
-use crate::elf::{Elf, ET_EXEC};
+use crate::elf::{ET_EXEC, Elf};
 use crate::log::warning;
-use crate::{strerror, Error};
+use crate::{Error, strerror};
 
 pub const FIRMWARE_DIR: &str = "/usr/lib/firmware/";
-const ELF_LIB_DIRS: [&str; 4] = ["/usr/lib", "/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu"];
+const ELF_LIB_DIRS: [&str; 4] = [
+    "/usr/lib",
+    "/lib",
+    "/usr/lib64",
+    "/usr/lib/x86_64-linux-gnu",
+];
 
 /// Go's filepath.Clean.
 pub fn clean(p: &str) -> String {
@@ -64,7 +69,11 @@ pub struct Image<W: Write> {
 impl<W: Write> Image<W> {
     pub fn new(w: W, compression: &str, strip: bool) -> Result<Self, Error> {
         let c = Compressor::new(compression, w).map_err(|e| Error::msg(e.to_string()))?;
-        Ok(Image { out: Writer::new(c), contains: HashSet::new(), strip })
+        Ok(Image {
+            out: Writer::new(c),
+            contains: HashSet::new(),
+            strip,
+        })
     }
 
     pub fn finish(self) -> Result<W, Error> {
@@ -84,20 +93,24 @@ impl<W: Write> Image<W> {
             return Ok(());
         }
         self.append_dir_entry(&dir(d))?;
-        self.out.entry(d.trim_start_matches('/'), cpio::TYPE_DIR | 0o755, &[])?;
+        self.out
+            .entry(d.trim_start_matches('/'), cpio::TYPE_DIR | 0o755, &[])?;
         Ok(())
     }
 
     pub fn append_entry(&mut self, dest: &str, mode: u32, content: &[u8]) -> Result<(), Error> {
         self.contains.insert(dest.to_string());
         self.append_dir_entry(&dir(dest))?;
-        self.out.entry(dest.trim_start_matches('/'), mode, content)?;
+        self.out
+            .entry(dest.trim_start_matches('/'), mode, content)?;
         Ok(())
     }
 
     pub fn append_content(&mut self, dest: &str, mode: u32, content: &[u8]) -> Result<(), Error> {
         if self.contains.contains(dest) {
-            warning(&format!("trying to add file {dest} to the image but it is already there"));
+            warning(&format!(
+                "trying to add file {dest} to the image but it is already there"
+            ));
             return Ok(());
         }
         self.contains.insert(dest.to_string());
@@ -121,7 +134,9 @@ impl<W: Write> Image<W> {
                         }
                     }
                     for lib in libs {
-                        let p = elf_path(&lib).ok_or_else(|| Error::msg(format!("unable to find path to library {lib}")))?;
+                        let p = elf_path(&lib).ok_or_else(|| {
+                            Error::msg(format!("unable to find path to library {lib}"))
+                        })?;
                         self.append_file(&p)?;
                     }
                 }
@@ -137,16 +152,22 @@ impl<W: Write> Image<W> {
             return Ok(());
         }
         self.append_dir_entry(&dir(&f))?;
-        let meta = std::fs::symlink_metadata(&f).map_err(|e| Error::msg(format!("lstat {f}: {}", strerror(&e))))?;
+        let meta = std::fs::symlink_metadata(&f)
+            .map_err(|e| Error::msg(format!("lstat {f}: {}", strerror(&e))))?;
         let perm = meta.permissions().mode() & 0o777;
         if meta.file_type().is_symlink() {
             if !self.contains.insert(f.clone()) {
                 return Ok(());
             }
-            let target = std::fs::read_link(&f).map_err(|e| Error::msg(format!("readlink {f}: {}", strerror(&e))))?;
+            let target = std::fs::read_link(&f)
+                .map_err(|e| Error::msg(format!("readlink {f}: {}", strerror(&e))))?;
             let target = target.to_string_lossy().into_owned();
             self.append_entry(&f, perm | cpio::TYPE_SYMLINK, target.as_bytes())?;
-            let resolved = if target.starts_with('/') { target } else { join(&dir(&f), &target) };
+            let resolved = if target.starts_with('/') {
+                target
+            } else {
+                join(&dir(&f), &target)
+            };
             self.append_file(&resolved)?;
         } else if meta.is_dir() {
             self.append_dir_entry(&f)?;
@@ -160,7 +181,8 @@ impl<W: Write> Image<W> {
                 self.append_file(&join(&f, &e))?;
             }
         } else {
-            let content = std::fs::read(&f).map_err(|e| Error::msg(format!("open {f}: {}", strerror(&e))))?;
+            let content =
+                std::fs::read(&f).map_err(|e| Error::msg(format!("open {f}: {}", strerror(&e))))?;
             self.append_content(&f, perm, &content)?;
         }
         Ok(())
@@ -170,7 +192,11 @@ impl<W: Write> Image<W> {
     pub fn append_extra_files<S: AsRef<str>>(&mut self, files: &[S]) -> Result<(), Error> {
         for f in files {
             let f = f.as_ref();
-            let path = if f.starts_with('/') { f.to_string() } else { lookup_path(f)? };
+            let path = if f.starts_with('/') {
+                f.to_string()
+            } else {
+                lookup_path(f)?
+            };
             self.append_file(&path)?;
         }
         Ok(())
@@ -178,7 +204,14 @@ impl<W: Write> Image<W> {
 }
 
 pub fn lookup_path(bin: &str) -> Result<String, Error> {
-    for p in ["/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin", "/usr/local/sbin"] {
+    for p in [
+        "/usr/bin",
+        "/usr/sbin",
+        "/bin",
+        "/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+    ] {
         let f = format!("{p}/{bin}");
         match std::fs::metadata(&f) {
             Ok(_) => return Ok(f),
@@ -193,22 +226,45 @@ fn elf_path(lib: &str) -> Option<String> {
     if lib.starts_with('/') {
         return Some(lib.to_string());
     }
-    ELF_LIB_DIRS.iter().map(|d| join(d, lib)).find(|p| std::fs::metadata(p).is_ok())
+    ELF_LIB_DIRS
+        .iter()
+        .map(|d| join(d, lib))
+        .find(|p| std::fs::metadata(p).is_ok())
 }
 
 fn strip_elf(content: &[u8], strip_all: bool) -> Result<Vec<u8>, String> {
-    let tmp = std::env::temp_dir().join(format!("booster.strip.{}.{:?}", std::process::id(), std::thread::current().id()));
+    let tmp = std::env::temp_dir().join(format!(
+        "booster.strip.{}.{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     let tmp = PathBuf::from(tmp.to_string_lossy().replace(['(', ')'], ""));
     std::fs::write(&tmp, content).map_err(|e| e.to_string())?;
     let mut cmd = Command::new("strip");
-    for r in [".note.*", ".comment", ".go.buildinfo", ".gosymtab", "*orc_unwind*", ".BTF"] {
+    for r in [
+        ".note.*",
+        ".comment",
+        ".go.buildinfo",
+        ".gosymtab",
+        "*orc_unwind*",
+        ".BTF",
+    ] {
         cmd.arg("-R").arg(r);
     }
-    cmd.arg(if strip_all { "--strip-all" } else { "--strip-unneeded" }).arg(&tmp);
+    cmd.arg(if strip_all {
+        "--strip-all"
+    } else {
+        "--strip-unneeded"
+    })
+    .arg(&tmp);
     let out = cmd.output();
     let res = match out {
         Ok(o) if o.status.success() => std::fs::read(&tmp).map_err(|e| e.to_string()),
-        Ok(o) => Err(format!("exit status {}: {}", o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).trim())),
+        Ok(o) => Err(format!(
+            "exit status {}: {}",
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
         Err(e) => Err(e.to_string()),
     };
     let _ = std::fs::remove_file(&tmp);
@@ -232,8 +288,10 @@ mod tests {
     #[test]
     fn dir_entries_once() {
         let mut img = Image::new(Vec::new(), "none", false).unwrap();
-        img.append_entry("/usr/lib/a", cpio::TYPE_REG | 0o644, b"x").unwrap();
-        img.append_entry("/usr/lib/b", cpio::TYPE_REG | 0o644, b"y").unwrap();
+        img.append_entry("/usr/lib/a", cpio::TYPE_REG | 0o644, b"x")
+            .unwrap();
+        img.append_entry("/usr/lib/b", cpio::TYPE_REG | 0o644, b"y")
+            .unwrap();
         let buf = img.finish().unwrap();
         let mut r = cpio::Reader::new(&buf[..]);
         let mut names = vec![];

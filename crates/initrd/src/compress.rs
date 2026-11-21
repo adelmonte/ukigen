@@ -11,7 +11,9 @@ pub enum Compressor<W: Write> {
 }
 
 pub fn threads() -> u32 {
-    std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1)
+    std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(1)
 }
 
 impl<W: Write> Compressor<W> {
@@ -27,7 +29,10 @@ impl<W: Write> Compressor<W> {
                 e.include_checksum(false)?;
                 Compressor::Zstd(e)
             }
-            "gzip" => Compressor::Gzip(flate2::write::GzEncoder::new(w, flate2::Compression::default())),
+            "gzip" => Compressor::Gzip(flate2::write::GzEncoder::new(
+                w,
+                flate2::Compression::default(),
+            )),
             "xz" => {
                 // The kernel's XZ decoder only supports CRC32/none checks.
                 let stream = xz2::stream::MtStreamBuilder::new()
@@ -39,7 +44,11 @@ impl<W: Write> Compressor<W> {
                 Compressor::Xz(xz2::write::XzEncoder::new_stream(w, stream))
             }
             "lz4" => Compressor::Lz4(Lz4Legacy::new(w)),
-            other => return Err(io::Error::other(format!("Unknown compression format: {other}"))),
+            other => {
+                return Err(io::Error::other(format!(
+                    "Unknown compression format: {other}"
+                )));
+            }
         })
     }
 
@@ -96,7 +105,11 @@ pub struct Lz4Legacy<W: Write> {
 
 impl<W: Write> Lz4Legacy<W> {
     fn new(w: W) -> Self {
-        Lz4Legacy { w, buf: Vec::with_capacity(LZ4_LEGACY_BLOCK), started: false }
+        Lz4Legacy {
+            w,
+            buf: Vec::with_capacity(LZ4_LEGACY_BLOCK),
+            started: false,
+        }
     }
     fn flush_block(&mut self) -> io::Result<()> {
         if !self.started {
@@ -157,7 +170,8 @@ impl<R: Read> Read for Lz4LegacyReader<R> {
             }
             let mut c = vec![0u8; sz as usize];
             self.r.read_exact(&mut c)?;
-            self.out = lz4_flex::block::decompress(&c, LZ4_LEGACY_BLOCK).map_err(io::Error::other)?;
+            self.out =
+                lz4_flex::block::decompress(&c, LZ4_LEGACY_BLOCK).map_err(io::Error::other)?;
             self.pos = 0;
         }
         let k = (self.out.len() - self.pos).min(buf.len());
@@ -189,7 +203,11 @@ pub fn open_image(path: &std::path::Path) -> io::Result<Box<dyn Read>> {
     } else if m.starts_with(&[0x02, 0x21, 0x4c, 0x18]) {
         let mut skip = [0u8; 4];
         f.read_exact(&mut skip)?;
-        Box::new(Lz4LegacyReader { r: f, out: Vec::new(), pos: 0 })
+        Box::new(Lz4LegacyReader {
+            r: f,
+            out: Vec::new(),
+            pos: 0,
+        })
     } else {
         // booster silently yields no entries for unknown formats
         Box::new(io::empty())
@@ -202,7 +220,9 @@ mod tests {
 
     #[test]
     fn roundtrip_all() {
-        let data: Vec<u8> = (0..300_000u32).flat_map(|i| (i % 251).to_le_bytes()).collect();
+        let data: Vec<u8> = (0..300_000u32)
+            .flat_map(|i| (i % 251).to_le_bytes())
+            .collect();
         let dir = std::env::temp_dir().join(format!("ukigen-ctest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for kind in ["none", "zstd", "gzip", "xz", "lz4"] {

@@ -3,7 +3,10 @@
 use std::io::{self, Read};
 
 fn unsupported(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, format!("{what} decompression not implemented"))
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("{what} decompression not implemented"),
+    )
 }
 
 fn gzip(d: &[u8]) -> io::Result<Vec<u8>> {
@@ -35,7 +38,9 @@ fn lz4_legacy(d: &[u8]) -> io::Result<Vec<u8>> {
             continue;
         }
         p += 4;
-        let blk = d.get(p..p + sz).ok_or_else(|| io::Error::other("truncated lz4 block"))?;
+        let blk = d
+            .get(p..p + sz)
+            .ok_or_else(|| io::Error::other("truncated lz4 block"))?;
         let dec = lz4_flex::block::decompress(blk, 8 << 20)
             .map_err(|e| io::Error::other(e.to_string()))?;
         out.extend_from_slice(&dec);
@@ -139,7 +144,10 @@ mod tests {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         e.write_all(b"Linux version 6.1.0 (x@y) #1").unwrap();
         let z = e.finish().unwrap();
-        assert_eq!(maybe_decompress(&z).unwrap().unwrap(), b"Linux version 6.1.0 (x@y) #1");
+        assert_eq!(
+            maybe_decompress(&z).unwrap().unwrap(),
+            b"Linux version 6.1.0 (x@y) #1"
+        );
     }
 
     #[test]

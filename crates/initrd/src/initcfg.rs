@@ -55,7 +55,9 @@ fn resolves_to_number(s: &str) -> bool {
     if t.is_empty() {
         return false;
     }
-    let all = |b: &str, f: fn(char) -> bool| !b.is_empty() && b.chars().all(|c| f(c) || c == '_') && !b.starts_with('_');
+    let all = |b: &str, f: fn(char) -> bool| {
+        !b.is_empty() && b.chars().all(|c| f(c) || c == '_') && !b.starts_with('_')
+    };
     if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         return all(h, |c| c.is_ascii_hexdigit());
     }
@@ -74,7 +76,11 @@ fn resolves_to_number(s: &str) -> bool {
         None => (t, None),
     };
     let mant_ok = match mant.split_once('.') {
-        Some((a, b)) => (a.is_empty() && !b.is_empty() || !a.is_empty()) && a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()),
+        Some((a, b)) => {
+            (a.is_empty() && !b.is_empty() || !a.is_empty())
+                && a.chars().all(|c| c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_digit())
+        }
         None => !mant.is_empty() && mant.chars().all(|c| c.is_ascii_digit()),
     };
     let exp_ok = match exp {
@@ -92,13 +98,31 @@ pub fn scalar(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
     let reserved = matches!(
         lower.as_str(),
-        "" | "~" | "null" | "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n" | ".inf" | "-.inf" | "+.inf" | ".nan"
+        "" | "~"
+            | "null"
+            | "true"
+            | "false"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | "y"
+            | "n"
+            | ".inf"
+            | "-.inf"
+            | "+.inf"
+            | ".nan"
     );
     let numeric = resolves_to_number(s);
     let special_start = s.starts_with([
-        '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', ' ',
+        '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@',
+        '`', ' ',
     ]);
-    let bad_inside = s.contains(": ") || s.contains(" #") || s.ends_with(':') || s.ends_with(' ') || s.chars().any(|c| c.is_control());
+    let bad_inside = s.contains(": ")
+        || s.contains(" #")
+        || s.ends_with(':')
+        || s.ends_with(' ')
+        || s.chars().any(|c| c.is_control());
     if reserved || numeric || special_start || bad_inside {
         let mut o = String::from("\"");
         for c in s.chars() {
@@ -206,7 +230,11 @@ impl InitConfig {
                 o.push_str("    interfaces:\n");
                 for mac in &n.interfaces {
                     for (i, b) in mac.iter().enumerate() {
-                        let prefix = if i == 0 { "        - - " } else { "          - " };
+                        let prefix = if i == 0 {
+                            "        - - "
+                        } else {
+                            "          - "
+                        };
                         let _ = writeln!(o, "{prefix}{b}");
                     }
                 }
@@ -232,7 +260,10 @@ impl InitConfig {
                 o.push_str(" {}\n");
             }
         }
-        for (name, m) in [("moduledependencies", &self.module_dependencies), ("modulepostdependencies", &self.module_post_dependencies)] {
+        for (name, m) in [
+            ("moduledependencies", &self.module_dependencies),
+            ("modulepostdependencies", &self.module_post_dependencies),
+        ] {
             if m.is_empty() {
                 continue;
             }
@@ -249,7 +280,12 @@ impl InitConfig {
         if !self.modprobe_options.is_empty() {
             o.push_str("modprobeoptions:\n");
             for k in sorted_keys(self.modprobe_options.keys()) {
-                let _ = writeln!(o, "    {}: {}", scalar(k), scalar(&self.modprobe_options[k]));
+                let _ = writeln!(
+                    o,
+                    "    {}: {}",
+                    scalar(k),
+                    scalar(&self.modprobe_options[k])
+                );
             }
         }
         if !self.builtin_modules.is_empty() {
@@ -273,7 +309,11 @@ impl InitConfig {
             if vc.utf {
                 o.push_str("    utf: true\n");
             }
-            for (k, v) in [("fontfile", &vc.font_file), ("fontmapfile", &vc.font_map_file), ("fontunicodefile", &vc.font_unicode_file)] {
+            for (k, v) in [
+                ("fontfile", &vc.font_file),
+                ("fontmapfile", &vc.font_map_file),
+                ("fontunicodefile", &vc.font_unicode_file),
+            ] {
                 if !v.is_empty() {
                     kv(&mut o, 4, k, v);
                 }
@@ -339,8 +379,13 @@ mod tests {
     #[test]
     fn layout_matches_booster() {
         let mut c = InitConfig::default();
-        c.network = Some(InitNetwork { interfaces: vec![[0, 17, 34, 51, 68, 85]], dhcp: true, ..Default::default() });
-        c.module_dependencies.insert("sr_mod".into(), vec!["cdrom".into()]);
+        c.network = Some(InitNetwork {
+            interfaces: vec![[0, 17, 34, 51, 68, 85]],
+            dhcp: true,
+            ..Default::default()
+        });
+        c.module_dependencies
+            .insert("sr_mod".into(), vec!["cdrom".into()]);
         c.modules_force_load = vec!["nvme".into()];
         c.kernel = "7.3.5-arch1-1".into();
         c.mount_timeout = 30;

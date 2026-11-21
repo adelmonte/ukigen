@@ -1,0 +1,38 @@
+# Local build: makepkg -si  (from this directory; builds from the repo checkout)
+pkgname=ukigen
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Fast UKI and initramfs builder; drop-in for ukify/eukify and booster'
+arch=('x86_64' 'aarch64')
+license=('LGPL-2.1-or-later')
+depends=('gcc-libs' 'glibc' 'xz')
+makedepends=('cargo')
+optdepends=('systemd-ukify: provides the sd-stub (or any package shipping linux*.efi.stub)'
+            'booster: init binary used inside the image until ukigen-init ships'
+            'sbsigntools: Secure Boot signing')
+provides=('ukify' 'eukify' 'booster')
+conflicts=('eukify' 'booster')
+backup=('etc/ukigen.toml')
+source=()
+
+build() {
+  cd "$startdir/../.."
+  cargo build --release --locked
+}
+
+check() {
+  cd "$startdir/../.."
+  cargo test --release --locked
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 target/release/ukigen "$pkgdir/usr/bin/ukigen"
+  ln -s ukigen "$pkgdir/usr/bin/ukify"
+  ln -s ukigen "$pkgdir/usr/bin/eukify"
+  ln -s ukigen "$pkgdir/usr/bin/booster"
+  install -Dm644 packaging/ukigen.toml "$pkgdir/etc/ukigen.toml"
+  install -Dm644 packaging/pacman/90-ukigen-install.hook "$pkgdir/usr/share/libalpm/hooks/90-ukigen-install.hook"
+  install -Dm644 packaging/pacman/60-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/60-ukigen-remove.hook"
+  install -Dm755 packaging/kernel-install/60-ukigen.install "$pkgdir/usr/lib/kernel/install.d/60-ukigen.install"
+}
