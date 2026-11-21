@@ -6,6 +6,7 @@ mod block;
 mod cmdline;
 mod config;
 mod console;
+mod crypttab;
 mod devref;
 #[path = "../../../crates/initrd/src/glob.rs"]
 mod glob;
@@ -329,9 +330,30 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
             r.root = Some(devref::DeviceRef::GptType(devref::Uuid::parse(t)?));
         }
     }
-    *s.luks.lock().unwrap() = cmd.luks.clone();
+    {
+        let mut maps = cmd.luks.clone();
+        match std::fs::read_to_string("/etc/crypttab") {
+            Ok(t) => match crypttab::parse(&t) {
+                Ok(ct) => {
+                    for c in ct {
+                        match maps.iter_mut().find(|m| m.dref == c.dref) {
+                            Some(m) => crypttab::merge(m, &c),
+                            None => maps.push(c),
+                        }
+                    }
+                }
+                Err(e) => warning!("crypttab: {e}"),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warning!("crypttab: {e}"),
+        }
+        *s.luks.lock().unwrap() = maps;
+    }
     let extra_force = cmd.extra_force_load.clone();
     let _ = s.cmd.set(cmd);
+    if let Some(name) = luks::unreachable_mapper_name() {
+        warning!("root=/dev/mapper/{name} but no LUKS unlock spec was found for {name:?} — if this is a LUKS root, image is missing rd.luks.name=, an /etc/crypttab entry with x-initrd.attach, or a DPS-tagged LUKS root partition; if this is LVM/RAID/dm-integrity this warning is benign");
+    }
     if log::LEVEL.load(std::sync::atomic::Ordering::Relaxed) >= log::DEBUG {
         if let Err(e) = log::disable_kmsg_throttling() {
             info!("{e}");

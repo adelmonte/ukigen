@@ -38,6 +38,56 @@ boot() { # name img cmdline disk-args...
     fi
 }
 
+# LUKS container whose data area holds an ext4 root. args: name luks-args...
+# Leaves NAME.img and sets LUKS_UUID / FS_UUID.
+mkluks() {
+    local name=$1; shift
+    mkrootdir r; rm -f "$name.img" "$name.fs" "$name.vk"
+    truncate -s 96M "$name.img"
+    printf 'correct horse' > pass
+    cryptsetup luksFormat --batch-mode --key-file pass "$@" "$name.img" > /dev/null
+    cryptsetup luksDump --batch-mode --dump-volume-key --key-file pass --volume-key-file "$name.vk" "$name.img" > /dev/null
+    local dump; dump=$(cryptsetup luksDump "$name.img")
+    LUKS_UUID=$(echo "$dump" | awk '/^UUID:/{print $2}')
+    local off cipher ss
+    if echo "$dump" | grep -q "^Version:.*1"; then
+        off=$(( $(echo "$dump" | awk '/Payload offset:/{print $3}') * 512 ))
+        cipher="$(echo "$dump" | awk '/Cipher name:/{print $3}')-$(echo "$dump" | awk '/Cipher mode:/{print $3}')"; ss=512
+    else
+        off=$(echo "$dump" | awk '/offset:/{print $2; exit}')
+        cipher=$(echo "$dump" | awk '/cipher:/{print $2; exit}')
+        ss=$(echo "$dump" | awk '/sector:/{print $2; exit}')
+    fi
+    FS_UUID=$(cat /proc/sys/kernel/random/uuid)
+    truncate -s $(( 96*1024*1024 - off )) "$name.fs"
+    mkfs.ext4 -q -F -b 4096 -U "$FS_UUID" -L cryptfs -d r "$name.fs"
+    "$REPO/target/release/examples/encrypt" "$name.img" "$name.vk" "$name.fs" "$cipher" "$off" "$ss"
+    rm -f "$name.fs"
+}
+
+# Boot and type PASSPHRASES (one per prompt) on the serial console when asked.
+bootpass() { # name img cmdline disk passphrases...
+    local name=$1 img=$2 cmd=$3 disk=$4; shift 4
+    rm -f "$name.fifo"; mkfifo "$name.fifo"
+    ( LD_LIBRARY_PATH=${QEMU_LD:-} timeout 120 "$QEMU" -enable-kvm -cpu host -smp 4 -m 1536 -nographic -no-reboot \
+        -kernel "$MODS/vmlinuz" -initrd "$img" -append "console=ttyS0 panic=-1 $cmd" \
+        -drive file="$disk",format=raw,if=virtio < "$name.fifo" > "$name.log" 2>&1 ) &
+    local qpid=$!
+    exec 7>"$name.fifo"
+    local n=0
+    for p in "$@"; do
+        n=$((n+1))
+        for _ in $(seq 600); do [ "$(grep -c 'Enter passphrase' "$name.log" 2>/dev/null)" -ge $n ] && break; sleep 0.1; done
+        printf '%s\r' "$p" >&7
+    done
+    wait $qpid; exec 7>&-
+    if grep -q "UKIGEN-ROOT-OK" "$name.log"; then
+        echo "ok   $name: $(grep -o 'UKIGEN-ROOT-OK.*' "$name.log" | tr -d '\r')"
+    else
+        echo "FAIL $name"; grep -E "booster:|ukigen-init|panic|passphrase" "$name.log" | tail -15; fail=1
+    fi
+}
+
 run() {
     case $1 in
     ext4-uuid)
@@ -70,10 +120,27 @@ run() {
         LD_LIBRARY_PATH=${QEMU_LD:-} timeout 40 "$QEMU" -enable-kvm -cpu host -m 1024 -nographic -no-reboot -kernel "$MODS/vmlinuz" -initrd t.img \
             -append "console=ttyS0 root=LABEL=nonexistent" < /dev/null > timeout.log 2>&1
         grep -q "Timeout waiting for root filesystem" timeout.log && echo "ok   timeout: reports root timeout" || { echo "FAIL timeout"; tail -5 timeout.log; fail=1; } ;;
+    luks2-argon2id)
+        mkluks l2 --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --pbkdf-force-iterations 4 --pbkdf-parallel 4
+        bootpass luks2-argon2id plain.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" l2.img "correct horse" ;;
+    luks2-wrong-then-right)
+        bootpass luks2-wrong-then-right plain.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID" l2.img "nope" "correct horse" ;;
+    luks2-root-is-luks)
+        bootpass luks2-root-is-luks plain.img "root=UUID=$LUKS_UUID rd.luks.options=discard" l2.img "correct horse" ;;
+    luks1-mapper)
+        mkluks l1 --type luks1 --iter-time 100
+        bootpass luks1-mapper plain.img "root=/dev/mapper/cryptroot rd.luks.name=$LUKS_UUID=cryptroot" l1.img "correct horse" ;;
+    luks2-crypttab-keyfile)
+        mkluks l3 --type luks2 --pbkdf pbkdf2 --iter-time 100 --sector-size 4096
+        printf 'correct horse' > "$W/rootkey.bin"
+        printf 'cryptroot UUID=%s %s luks,x-initrd.attach,discard\n' "$LUKS_UUID" "$W/rootkey.bin" > ct
+        image ctk "compression: zstd\ncrypttab_path: $W/ct\n"
+        boot luks2-crypttab-keyfile ctk.img "root=/dev/mapper/cryptroot" -drive file=l3.img,format=raw,if=virtio ;;
     *) echo "unknown scenario $1"; fail=1 ;;
     esac
 }
 
-[ $# -eq 0 ] && set -- ext4-uuid ext4-label ext4-path gpt-partuuid gpt-partlabel gpt-partnroff sata-byid nvme initarg timeout
+[ $# -eq 0 ] && set -- ext4-uuid ext4-label ext4-path gpt-partuuid gpt-partlabel gpt-partnroff sata-byid nvme initarg timeout \
+    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile
 for s in "$@"; do run "$s"; done
 exit $fail

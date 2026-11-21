@@ -6,9 +6,8 @@ pkgdesc='Fast UKI and initramfs builder; drop-in for ukify/eukify and booster'
 arch=('x86_64' 'aarch64')
 license=('LGPL-2.1-or-later')
 depends=('gcc-libs' 'glibc' 'xz')
-makedepends=('cargo')
+makedepends=('rustup')  # needs the $CARCH-unknown-linux-musl target
 optdepends=('systemd-ukify: provides the sd-stub (or any package shipping linux*.efi.stub)'
-            'booster: init binary used inside the image until ukigen-init ships'
             'sbsigntools: Secure Boot signing')
 provides=('ukify' 'eukify' 'booster')
 conflicts=('eukify' 'booster')
@@ -17,7 +16,8 @@ source=()
 
 build() {
   cd "$startdir/../.."
-  cargo build --release --locked
+  cargo build --release --locked -p ukigen
+  cargo build --release --locked -p ukigen-init --target "$CARCH-unknown-linux-musl"
 }
 
 check() {
@@ -28,6 +28,7 @@ check() {
 package() {
   cd "$startdir/../.."
   install -Dm755 target/release/ukigen "$pkgdir/usr/bin/ukigen"
+  install -Dm755 "target/$CARCH-unknown-linux-musl/release/ukigen-init" "$pkgdir/usr/lib/ukigen/init"
   ln -s ukigen "$pkgdir/usr/bin/ukify"
   ln -s ukigen "$pkgdir/usr/bin/eukify"
   ln -s ukigen "$pkgdir/usr/bin/booster"

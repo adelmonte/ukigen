@@ -1,0 +1,21 @@
+[package]
+name = "ukigen-luks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LUKS1/LUKS2 unlock and dm-crypt setup in pure Rust"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+aes = "0.8"
+xts-mode = "0.5"
+cbc = "0.1"
+sha1 = "0.10"
+sha2 = "0.10"
+ripemd = "0.1"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel"] }
+zeroize = "1"

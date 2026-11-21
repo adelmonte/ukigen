@@ -9,3 +9,5 @@ description = "PID 1 for ukigen/booster initramfs images"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
+ukigen-luks = { path = "../../crates/luks" }
+zeroize = "1"
