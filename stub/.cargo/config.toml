@@ -1,0 +1,8 @@
+[build]
+target = "x86_64-unknown-uefi"
+
+# Leave room in the PE headers for the section table entries ukify/ukigen append.
+[target.x86_64-unknown-uefi]
+rustflags = ["-C", "link-arg=/FILEALIGN:4096"]
+[target.aarch64-unknown-uefi]
+rustflags = ["-C", "link-arg=/FILEALIGN:4096"]

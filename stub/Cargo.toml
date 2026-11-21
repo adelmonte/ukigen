@@ -1,0 +1,19 @@
+[package]
+name = "ukigen-stub"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-2.1-or-later"
+description = "Minimal UEFI stub for unified kernel images (no systemd)"
+
+[dependencies]
+r-efi = "5.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+panic = "abort"
