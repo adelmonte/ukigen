@@ -142,7 +142,9 @@ pub fn wwid(dev: &str) -> Result<Vec<String>, String> {
             .ok()
             .map(|b| String::from_utf8_lossy(b.get(4..).unwrap_or(&[])).trim().to_string())
             .unwrap_or_default();
-        if vendor.trim() == "ATA" {
+        // a USB bridge can report vendor "ATA"; only trust IDENTIFY on real (non-USB) ATA
+        let usb = subsystems(&sysfs).contains("usb");
+        if vendor.trim() == "ATA" && !usb {
             if let Some(id) = crate::ata::identify(dev_path(&name)) {
                 ids.push(format!("ata-{}_{}", clean(&id.model), clean(&id.serial)));
                 if id.wwn != 0 {
@@ -150,7 +152,7 @@ pub fn wwid(dev: &str) -> Result<Vec<String>, String> {
                 }
             }
         } else if !serial.is_empty() {
-            let bus = if subsystems(&sysfs).contains("usb") { "usb" } else { "scsi" };
+            let bus = if usb { "usb" } else { "scsi" };
             ids.push(format!("{bus}-{}_{}_{}-0:0", clean(&vendor), clean(&model), clean(&serial)));
         }
     }

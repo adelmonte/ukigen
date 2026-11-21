@@ -59,7 +59,7 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32) -> Option<Vol
             return None;
         }
         let pass = match console::ask_password(&format!("{prefix}Enter passphrase for {name}:")) {
-            Ok(p) => Zeroizing::new(p),
+            Ok(p) => p,
             Err(e) => {
                 warning!("reading password: {e}");
                 return None;
@@ -121,9 +121,16 @@ fn read_keyfile(m: &LuksMapping) -> Result<Zeroizing<Vec<u8>>, String> {
     if m.keyfile_offset > 0 {
         f.seek(SeekFrom::Start(m.keyfile_offset)).map_err(|e| format!("seeking keyfile {path}: {e}"))?;
     }
-    let mut buf = Zeroizing::new(Vec::new());
-    let r = if m.keyfile_size > 0 { f.take(m.keyfile_size).read_to_end(&mut buf) } else { f.read_to_end(&mut buf) };
-    r.map_err(|e| format!("{path}: {e}"))?;
+    // cryptsetup's keyfile limit; pre-size so read_to_end never reallocates key bytes
+    const MAX_KEYFILE: u64 = 8 << 20;
+    let want = if m.keyfile_size > 0 { m.keyfile_size.min(MAX_KEYFILE) } else { MAX_KEYFILE };
+    let len = f.metadata().map(|md| md.len().saturating_sub(m.keyfile_offset)).unwrap_or(want);
+    let mut buf = Zeroizing::new(Vec::with_capacity(len.min(want) as usize + 1));
+    let n = f.take(want + 1).read_to_end(&mut buf).map_err(|e| format!("{path}: {e}"))?;
+    if n as u64 > want && m.keyfile_size == 0 {
+        return Err(format!("{path}: keyfile larger than 8 MiB"));
+    }
+    buf.truncate(want as usize);
     Ok(buf)
 }
 
@@ -134,7 +141,9 @@ pub fn probe_header_on_device(m: &LuksMapping) -> Option<BlkInfo> {
     if !hdr.is_fs {
         return None;
     }
-    let mp = format!("/run/booster/hdrdev-probe-{}", safe_path_component(&m.name));
+    // unique per probe: concurrent probes must not share (and unmount) one mountpoint
+    static PROBE: AtomicU32 = AtomicU32::new(0);
+    let mp = format!("/run/booster/hdrdev-probe-{}-{}", safe_path_component(&m.name), PROBE.fetch_add(1, Ordering::Relaxed));
     std::fs::create_dir_all(&mp).ok()?;
     let flags = libc::MS_RDONLY | libc::MS_NOEXEC | libc::MS_NOSUID | libc::MS_NODEV;
     if sys::mount(&hdr.path, &mp, &hdr.format, flags, "").is_err() {
@@ -172,7 +181,7 @@ fn open(dev: &str, m: &LuksMapping) -> Result<(), String> {
         (Some(m.header.clone()), None)
     };
     let d = Device::open_with_header(dev, hdr_path.as_deref()).map_err(|e| e.to_string())?;
-    let mut slots = d.slots();
+    let mut slots = if m.key_slot >= 0 { d.all_slots() } else { d.slots() };
     if slots.is_empty() {
         return Err(format!("device {dev} has no slots to unlock"));
     }

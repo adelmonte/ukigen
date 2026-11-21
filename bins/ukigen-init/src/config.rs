@@ -1,6 +1,6 @@
 //! /etc/booster.init.yaml, written by the generator (same format booster uses).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::Deserialize;
 
@@ -60,9 +60,6 @@ impl Config {
             return Ok(Config::default());
         }
         serde_yaml_ng::from_str(text).map_err(|e| format!("{PATH}: {e}"))
-    }
-    pub fn builtin(&self) -> HashSet<&str> {
-        self.builtinmodules.iter().filter(|(_, v)| **v).map(|(k, _)| k.as_str()).collect()
     }
 }
 

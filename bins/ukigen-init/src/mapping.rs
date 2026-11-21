@@ -68,11 +68,10 @@ pub fn find_or_create<'a>(list: &'a mut Vec<LuksMapping>, u: &Uuid) -> &'a mut L
 
 /// "path:UUID=..." -> (path, Some(ref)); plain path -> (path, None).
 pub fn parse_path_with_device_ref(raw: &str, field: &str) -> Result<(String, Option<DeviceRef>), String> {
-    if let Some((before, right)) = raw.split_once(':') {
-        if ["UUID=", "LABEL=", "PARTUUID=", "PARTLABEL="].iter().any(|p| right.starts_with(p)) {
+    if let Some((before, right)) = raw.split_once(':')
+        && ["UUID=", "LABEL=", "PARTUUID=", "PARTLABEL="].iter().any(|p| right.starts_with(p)) {
             let r = DeviceRef::parse(right).map_err(|e| format!("{field} device ref {right:?}: {e}"))?;
             return Ok((before.to_string(), Some(r)));
         }
-    }
     Ok((raw.to_string(), None))
 }

@@ -113,22 +113,20 @@ pub fn handle_mapper_device(dev_name: &str, major: u32, minor: u32) -> Result<()
     let mut links = Vec::new();
     let dm_link = format!("/dev/mapper/{name}");
     let _ = std::fs::create_dir_all("/dev/mapper");
-    if let Err(e) = std::os::unix::fs::symlink(&dev, &dm_link) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
+    if let Err(e) = std::os::unix::fs::symlink(&dev, &dm_link)
+        && e.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(format!("symlink {dm_link}: {e}"));
         }
-    }
     links.push(dm_link);
     if uuid.starts_with("LVM-") {
         let lvm = format!("/dev/{}", name.replace('-', "/"));
         if let Some(p) = Path::new(&lvm).parent() {
             let _ = std::fs::create_dir_all(p);
         }
-        if let Err(e) = std::os::unix::fs::symlink(&dev, &lvm) {
-            if e.kind() != std::io::ErrorKind::AlreadyExists {
+        if let Err(e) = std::os::unix::fs::symlink(&dev, &lvm)
+            && e.kind() != std::io::ErrorKind::AlreadyExists {
                 return Err(format!("symlink {lvm}: {e}"));
             }
-        }
         links.push(lvm);
     }
     block::add_block_device(&dev, false, links)
@@ -171,14 +169,13 @@ fn scan_sys_modaliases() {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 stack.push(e.path());
-            } else if e.file_name() == "modalias" {
-                if let Ok(a) = std::fs::read_to_string(e.path()) {
+            } else if e.file_name() == "modalias"
+                && let Ok(a) = std::fs::read_to_string(e.path()) {
                     let a = a.trim().to_string();
                     if !a.is_empty() {
                         sync::go(move || modules::load_modalias(&a));
                     }
                 }
-            }
         }
     }
 }
@@ -254,7 +251,7 @@ fn switch_root(start: (u64, u64)) -> Result<(), String> {
     if real.to_string_lossy().ends_with("/systemd") {
         let fd = sys::memfd("systemd-state").map_err(|e| format!("memfd create: {e}"))?;
         let mut f = std::fs::File::from(fd);
-        write!(f, "initrd-timestamp={} {}\n", start.0, start.1).map_err(|e| e.to_string())?;
+        writeln!(f, "initrd-timestamp={} {}", start.0, start.1).map_err(|e| e.to_string())?;
         f.rewind().map_err(|e| e.to_string())?;
         let raw = f.as_raw_fd();
         std::mem::forget(f); // must survive exec
@@ -289,6 +286,8 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     block::mount_dir("run", "/run", "tmpfs", libc::MS_NOSUID | libc::MS_NODEV | libc::MS_STRICTATIME, "mode=755")?;
     block::mount_dir("devpts", "/dev/pts", "devpts", libc::MS_NOSUID | libc::MS_NOEXEC, "gid=5,mode=0620")?;
 
+    // SAFETY: no other thread exists yet.
+    unsafe { std::env::set_var("PATH", "/usr/bin") };
     let aliases = modules::read_aliases()?;
     state::init(cfg, aliases);
     let s = st();
@@ -303,8 +302,6 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
             "",
         )?;
     }
-    // SAFETY: single-threaded at this point.
-    unsafe { std::env::set_var("PATH", "/usr/bin") };
 
     let kver = sys::uname_release();
     if kver != s.config.kernel {
@@ -354,11 +351,10 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     if let Some(name) = luks::unreachable_mapper_name() {
         warning!("root=/dev/mapper/{name} but no LUKS unlock spec was found for {name:?} — if this is a LUKS root, image is missing rd.luks.name=, an /etc/crypttab entry with x-initrd.attach, or a DPS-tagged LUKS root partition; if this is LVM/RAID/dm-integrity this warning is benign");
     }
-    if log::LEVEL.load(std::sync::atomic::Ordering::Relaxed) >= log::DEBUG {
-        if let Err(e) = log::disable_kmsg_throttling() {
+    if log::LEVEL.load(std::sync::atomic::Ordering::Relaxed) >= log::DEBUG
+        && let Err(e) = log::disable_kmsg_throttling() {
             info!("{e}");
         }
-    }
 
     // uevent listener before coldplug scans so no device is missed
     let sock = uevent::Socket::open().map_err(|e| format!("unable to connect to Netlink Kobject UEvent socket: {e}"))?;

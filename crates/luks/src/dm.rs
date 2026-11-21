@@ -104,8 +104,10 @@ pub fn block_size(f: &File) -> io::Result<u64> {
     if md.is_file() {
         return Ok(md.len());
     }
+    // BLKGETSIZE64 = _IOR(0x12, 114, size_t): the size field depends on the pointer width
+    const BLKGETSIZE64: u64 = (2 << 30) | ((std::mem::size_of::<usize>() as u64) << 16) | (0x12 << 8) | 114;
     let mut sz: u64 = 0;
     // SAFETY: BLKGETSIZE64 writes a u64.
-    let r = unsafe { libc::ioctl(f.as_raw_fd(), 0x80081272u64 as _, &mut sz) };
+    let r = unsafe { libc::ioctl(f.as_raw_fd(), BLKGETSIZE64 as _, &mut sz) };
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(sz) }
 }

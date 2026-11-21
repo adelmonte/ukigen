@@ -35,7 +35,7 @@ pub fn print(level: u8, kernel_level: u8, msg: &str) {
         } else {
             msg.to_string()
         };
-        let _ = write!(f, "<{kernel_level}>booster: {m}\n");
+        let _ = writeln!(f, "<{kernel_level}>booster: {m}");
     }
     if TO_CONSOLE.load(Ordering::Relaxed) {
         crate::console::print_line(msg);

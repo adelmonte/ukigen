@@ -5,7 +5,16 @@ use aes::{Aes128, Aes192, Aes256};
 use sha2::Digest;
 use xts_mode::Xts128;
 
+use zeroize::{Zeroize, Zeroizing};
+
 use crate::Error;
+
+/// LUKS always uses 4000 AF stripes (cryptsetup rejects anything else).
+pub const AF_STRIPES: usize = 4000;
+/// Largest volume/keyslot key we accept (cryptsetup's limit is 512 bytes).
+pub const MAX_KEY: usize = 512;
+/// Argon2 memory ceiling in KiB (cryptsetup's maximum is 4 GiB).
+pub const MAX_ARGON2_KIB: u32 = 4 * 1024 * 1024;
 
 pub fn hash_len(hash: &str) -> Result<usize, Error> {
     Ok(match hash {
@@ -31,7 +40,23 @@ pub fn pbkdf2(hash: &str, pass: &[u8], salt: &[u8], iters: u32, out: &mut [u8]) 
     r.map_err(|e| Error::Format(format!("pbkdf2: {e}")))
 }
 
+/// Half of MemTotal in KiB (an attacker-written header must not OOM PID 1).
+fn argon2_memory_limit() -> u32 {
+    let total = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:").and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())))
+        .unwrap_or(u64::from(MAX_ARGON2_KIB) * 2);
+    (total / 2).min(u64::from(MAX_ARGON2_KIB)) as u32
+}
+
 pub fn argon2(id: bool, pass: &[u8], salt: &[u8], time: u32, memory_kib: u32, cpus: u32, out: &mut [u8]) -> Result<(), Error> {
+    let limit = argon2_memory_limit();
+    if memory_kib > limit {
+        return Err(Error::Format(format!("argon2 memory {memory_kib} KiB exceeds the limit of {limit} KiB")));
+    }
+    if time == 0 || time > 1 << 20 || cpus == 0 || cpus > 64 {
+        return Err(Error::Format(format!("argon2 parameters out of range (time={time}, cpus={cpus})")));
+    }
     let params = argon2::Params::new(memory_kib, time, cpus, Some(out.len())).map_err(|e| Error::Format(format!("argon2 params: {e}")))?;
     let alg = if id { argon2::Algorithm::Argon2id } else { argon2::Algorithm::Argon2i };
     argon2::Argon2::new(alg, argon2::Version::V0x13, params)
@@ -61,21 +86,26 @@ fn hash_once(hash: &str, data: &[&[u8]], out: &mut Vec<u8>) {
 /// LUKS anti-forensic diffuse.
 fn diffuse(hash: &str, block: &mut [u8]) {
     let hl = hash_len(hash).unwrap_or(20);
-    let mut out = Vec::with_capacity(block.len() + hl);
+    let mut out = Zeroizing::new(Vec::with_capacity(block.len() + hl));
+    let mut h = Zeroizing::new(Vec::with_capacity(64));
     for (i, chunk) in block.chunks(hl).enumerate() {
-        let mut h = Vec::new();
+        h.clear();
         hash_once(hash, &[&(i as u32).to_be_bytes(), chunk], &mut h);
         out.extend_from_slice(&h[..chunk.len()]);
     }
     block.copy_from_slice(&out[..block.len()]);
 }
 
-pub fn af_merge(material: &[u8], key_len: usize, stripes: usize, hash: &str) -> Result<Vec<u8>, Error> {
+pub fn af_merge(material: &[u8], key_len: usize, stripes: usize, hash: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
     hash_len(hash)?;
-    if material.len() < key_len * stripes {
+    if stripes == 0 || key_len == 0 || key_len > MAX_KEY {
+        return Err(Error::Format(format!("bad AF parameters (key {key_len} bytes, {stripes} stripes)")));
+    }
+    let need = key_len.checked_mul(stripes).ok_or_else(|| Error::Format("AF size overflow".into()))?;
+    if material.len() < need {
         return Err(Error::Format("AF material too short".into()));
     }
-    let mut buf = vec![0u8; key_len];
+    let mut buf = Zeroizing::new(vec![0u8; key_len]);
     for s in 0..stripes - 1 {
         for (b, m) in buf.iter_mut().zip(&material[s * key_len..(s + 1) * key_len]) {
             *b ^= m;
@@ -83,7 +113,10 @@ pub fn af_merge(material: &[u8], key_len: usize, stripes: usize, hash: &str) -> 
         diffuse(hash, &mut buf);
     }
     let last = &material[(stripes - 1) * key_len..stripes * key_len];
-    Ok(buf.iter().zip(last).map(|(a, b)| a ^ b).collect())
+    for (b, l) in buf.iter_mut().zip(last) {
+        *b ^= l;
+    }
+    Ok(buf)
 }
 
 /// Parsed dm-crypt style cipher spec: "aes-xts-plain64", "aes-cbc-essiv:sha256".
@@ -132,13 +165,17 @@ pub fn crypt_sectors(spec: &str, key: &[u8], data: &mut [u8], sector_size: usize
     if c.cipher != "aes" {
         return Err(Error::Unsupported(format!("cipher {spec}")));
     }
-    let iv_sector_shift = 1; // IVs count in sector units of sector_size
-    let _ = iv_sector_shift;
     match c.mode.as_str() {
         "xts" => {
+            if c.iv != "plain" && c.iv != "plain64" {
+                return Err(Error::Unsupported(format!("IV generator {} with XTS ({spec})", c.iv)));
+            }
+            if !key.len().is_multiple_of(2) {
+                return Err(Error::Format(format!("XTS key length {} is odd", key.len())));
+            }
             let half = key.len() / 2;
             with_aes!(half, A => {
-                let x = Xts128::<A>::new(A::new_from_slice(&key[..half]).unwrap(), A::new_from_slice(&key[half..]).unwrap());
+                let x = Xts128::<A>::new(A::new_from_slice(&key[..half]).map_err(|_| Error::Format("bad XTS key".into()))?, A::new_from_slice(&key[half..]).map_err(|_| Error::Format("bad XTS key".into()))?);
                 for (i, sec) in data.chunks_mut(sector_size).enumerate() {
                     let t = tweak(&c.iv, first_sector + i as u64);
                     if encrypt { x.encrypt_sector(sec, t) } else { x.decrypt_sector(sec, t) }
@@ -146,9 +183,9 @@ pub fn crypt_sectors(spec: &str, key: &[u8], data: &mut [u8], sector_size: usize
             })
         }
         "cbc" => {
-            let essiv_key: Option<Vec<u8>> = match c.iv.as_str() {
+            let essiv_key: Option<Zeroizing<Vec<u8>>> = match c.iv.as_str() {
                 "essiv" => {
-                    let mut h = Vec::new();
+                    let mut h = Zeroizing::new(Vec::new());
                     hash_once(if c.iv_hash.is_empty() { "sha256" } else { &c.iv_hash }, &[key], &mut h);
                     Some(h)
                 }
@@ -162,18 +199,19 @@ pub fn crypt_sectors(spec: &str, key: &[u8], data: &mut [u8], sector_size: usize
                         let mut s = [0u8; 16];
                         s[..8].copy_from_slice(&(first_sector + i as u64).to_le_bytes());
                         with_aes!(k.len(), E => {
-                            let e = E::new_from_slice(k).unwrap();
+                            let e = E::new_from_slice(k).map_err(|_| Error::Format("bad ESSIV key".into()))?;
                             let mut b = aes::Block::from(s);
                             e.encrypt_block(&mut b);
                             iv = b.into();
+                            b.zeroize();
                         });
                     }
                     let n = sec.len() / 16 * 16;
                     if encrypt {
-                        cbc::Encryptor::<A>::new_from_slices(key, &iv).unwrap()
+                        cbc::Encryptor::<A>::new_from_slices(key, &iv).map_err(|_| Error::Format("bad CBC key".into()))?
                             .encrypt_padded_mut::<aes::cipher::block_padding::NoPadding>(&mut sec[..n], n).ok();
                     } else {
-                        cbc::Decryptor::<A>::new_from_slices(key, &iv).unwrap()
+                        cbc::Decryptor::<A>::new_from_slices(key, &iv).map_err(|_| Error::Format("bad CBC key".into()))?
                             .decrypt_padded_mut::<aes::cipher::block_padding::NoPadding>(&mut sec[..n]).ok();
                     }
                 }

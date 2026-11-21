@@ -77,10 +77,12 @@ fn probe_gpt(f: &File) -> Option<BlkInfo> {
     let part_lba = u64::from_le_bytes(loc[0..8].try_into().ok()?);
     let part_num = u32::from_le_bytes(loc[8..12].try_into().ok()?);
     let part_size = u32::from_le_bytes(loc[12..16].try_into().ok()?) as u64;
-    if part_size < 0x80 || part_num > 4096 {
+    // UEFI: entry size is 128 * 2^n; keep the whole table small (a crafted USB stick
+    // must not be able to make PID 1 allocate gigabytes)
+    if !(0x80..=4096).contains(&part_size) || !part_size.is_power_of_two() || part_num > 4096 || part_num as u64 * part_size > 1 << 20 {
         return None;
     }
-    let table = read(f, part_lba * lba, (part_num as u64 * part_size) as usize)?;
+    let table = read(f, part_lba.checked_mul(lba)?, (part_num as u64 * part_size) as usize)?;
     let mut parts = Vec::new();
     for i in 0..part_num as u64 {
         let e = &table[(i * part_size) as usize..((i + 1) * part_size) as usize];

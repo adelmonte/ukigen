@@ -28,20 +28,6 @@ impl WaitGroup {
             g = c.wait(g).unwrap();
         }
     }
-    /// Returns true on timeout.
-    pub fn wait_timeout(&self, d: Duration) -> bool {
-        let deadline = Instant::now() + d;
-        let (m, c) = &*self.0;
-        let mut g = m.lock().unwrap();
-        while *g > 0 {
-            let now = Instant::now();
-            if now >= deadline {
-                return true;
-            }
-            g = c.wait_timeout(g, deadline - now).unwrap().0;
-        }
-        false
-    }
 }
 
 /// Fires once; any number of waiters.

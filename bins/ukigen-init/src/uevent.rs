@@ -23,11 +23,10 @@ pub fn parse(buf: &[u8]) -> Option<UEvent> {
     let (action, kobj) = head.split_once('@')?;
     let mut ev = UEvent { action: action.into(), kobj: kobj.into(), env: HashMap::new() };
     for p in parts {
-        if let Ok(s) = std::str::from_utf8(p) {
-            if let Some((k, v)) = s.split_once('=') {
+        if let Ok(s) = std::str::from_utf8(p)
+            && let Some((k, v)) = s.split_once('=') {
                 ev.env.insert(k.into(), v.into());
             }
-        }
     }
     Some(ev)
 }
@@ -55,14 +54,29 @@ impl Socket {
         }
     }
 
+    /// Receive one uevent; messages not sent by the kernel (nl_pid != 0) are dropped.
     pub fn recv(&self) -> io::Result<Option<UEvent>> {
         let mut buf = vec![0u8; 16384];
-        // SAFETY: buf is a valid writable buffer.
-        let n = unsafe { libc::recv(self.0.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
-        if n < 0 {
-            return Err(io::Error::last_os_error());
+        // SAFETY: zeroed sockaddr_nl/msghdr are valid; iov points at buf for the call.
+        unsafe {
+            let mut addr: libc::sockaddr_nl = std::mem::zeroed();
+            let mut iov = libc::iovec { iov_base: buf.as_mut_ptr() as *mut libc::c_void, iov_len: buf.len() };
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_name = &mut addr as *mut _ as *mut libc::c_void;
+            msg.msg_namelen = std::mem::size_of::<libc::sockaddr_nl>() as u32;
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            let n = libc::recvmsg(self.0.as_raw_fd(), &mut msg, 0);
+            if n < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if addr.nl_pid != 0 {
+                return Ok(None);
+            }
+            let ev = parse(&buf[..n as usize]);
+            // DEVNAME becomes a /dev path: refuse anything that could escape /dev
+            Ok(ev.filter(|e| e.env.get("DEVNAME").is_none_or(|d| !d.split('/').any(|c| c == ".." || c.is_empty()))))
         }
-        Ok(parse(&buf[..n as usize]))
     }
 }
 

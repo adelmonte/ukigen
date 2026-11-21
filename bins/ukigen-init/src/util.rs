@@ -33,7 +33,7 @@ pub fn parse_go_duration(s: &str) -> Result<Duration, String> {
         rest = &rest[u..];
         total += num * mult;
     }
-    Ok(Duration::from_secs_f64(total))
+    Duration::try_from_secs_f64(total).map_err(|_| bad())
 }
 
 /// booster's parseProperties: `(\w+)=(\S+)`
@@ -92,7 +92,7 @@ pub fn resolve_path_in_root(root: &str, input: &str) -> Result<String, String> {
 }
 
 pub fn from_utf16le(b: &[u8]) -> String {
-    let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
     String::from_utf16_lossy(&u)
 }
 

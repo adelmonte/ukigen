@@ -37,7 +37,7 @@ struct SgIoHdr {
 fn ata_string(words: &[u8]) -> String {
     // ATA strings are byte-swapped per 16-bit word
     let mut b = Vec::with_capacity(words.len());
-    for w in words.chunks_exact(2) {
+    for w in words.as_chunks::<2>().0 {
         b.push(w[1]);
         b.push(w[0]);
     }

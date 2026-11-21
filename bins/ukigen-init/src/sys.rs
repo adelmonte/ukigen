@@ -6,12 +6,16 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-fn cstr(s: &str) -> CString {
-    CString::new(s).unwrap_or_default()
+fn nul_err() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "string contains a NUL byte")
 }
 
-fn pcstr(p: &Path) -> CString {
-    CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
+fn cstr(s: &str) -> io::Result<CString> {
+    CString::new(s).map_err(|_| nul_err())
+}
+
+fn pcstr(p: &Path) -> io::Result<CString> {
+    CString::new(p.as_os_str().as_bytes()).map_err(|_| nul_err())
 }
 
 fn check(r: libc::c_int) -> io::Result<()> {
@@ -19,7 +23,7 @@ fn check(r: libc::c_int) -> io::Result<()> {
 }
 
 pub fn mount(source: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: &str) -> io::Result<()> {
-    let (s, t, f, d) = (cstr(source), cstr(target), cstr(fstype), cstr(data));
+    let (s, t, f, d) = (cstr(source)?, cstr(target)?, cstr(fstype)?, cstr(data)?);
     let fp = if fstype.is_empty() { std::ptr::null() } else { f.as_ptr() };
     let dp = if data.is_empty() { std::ptr::null() } else { d.as_ptr() as *const libc::c_void };
     // SAFETY: all pointers are valid NUL-terminated strings or null.
@@ -27,20 +31,20 @@ pub fn mount(source: &str, target: &str, fstype: &str, flags: libc::c_ulong, dat
 }
 
 pub fn umount(target: &str, flags: libc::c_int) -> io::Result<()> {
-    let t = cstr(target);
+    let t = cstr(target)?;
     // SAFETY: valid C string.
     check(unsafe { libc::umount2(t.as_ptr(), flags) })
 }
 
 pub fn finit_module(fd: &impl AsRawFd, params: &str) -> io::Result<()> {
-    let p = cstr(params);
+    let p = cstr(params)?;
     // SAFETY: finit_module(fd, params, flags)
     let r = unsafe { libc::syscall(libc::SYS_finit_module, fd.as_raw_fd(), p.as_ptr(), 0) };
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 pub fn chroot(p: &str) -> io::Result<()> {
-    let c = cstr(p);
+    let c = cstr(p)?;
     // SAFETY: valid C string.
     check(unsafe { libc::chroot(c.as_ptr()) })
 }
@@ -58,16 +62,17 @@ pub fn getpid() -> i32 {
     unsafe { libc::getpid() }
 }
 
-pub fn statfs_type(p: &str) -> io::Result<i64> {
-    let c = cstr(p);
+pub fn statfs_type(p: &str) -> io::Result<u32> {
+    let c = cstr(p)?;
     // SAFETY: zeroed statfs is a valid output buffer.
     let mut s: libc::statfs = unsafe { std::mem::zeroed() };
     check(unsafe { libc::statfs(c.as_ptr(), &mut s) })?;
-    Ok(s.f_type as i64)
+    // f_type is signed on some ABIs; the magic numbers are 32-bit
+    Ok(s.f_type as u32)
 }
 
 pub fn lstat(p: &Path) -> io::Result<libc::stat> {
-    let c = pcstr(p);
+    let c = pcstr(p)?;
     // SAFETY: zeroed stat is a valid output buffer.
     let mut s: libc::stat = unsafe { std::mem::zeroed() };
     check(unsafe { libc::lstat(c.as_ptr(), &mut s) })?;
@@ -75,7 +80,7 @@ pub fn lstat(p: &Path) -> io::Result<libc::stat> {
 }
 
 pub fn stat(p: &Path) -> io::Result<libc::stat> {
-    let c = pcstr(p);
+    let c = pcstr(p)?;
     // SAFETY: zeroed stat is a valid output buffer.
     let mut s: libc::stat = unsafe { std::mem::zeroed() };
     check(unsafe { libc::stat(c.as_ptr(), &mut s) })?;
@@ -88,12 +93,10 @@ pub fn major(dev: u64) -> u32 {
 pub fn minor(dev: u64) -> u32 {
     libc::minor(dev as libc::dev_t)
 }
-pub fn makedev(ma: u32, mi: u32) -> u64 {
-    libc::makedev(ma, mi) as u64
-}
+
 
 pub fn memfd(name: &str) -> io::Result<OwnedFd> {
-    let c = cstr(name);
+    let c = cstr(name)?;
     // SAFETY: memfd_create returns a new fd we own.
     let fd = unsafe { libc::memfd_create(c.as_ptr(), 0) };
     if fd < 0 {
@@ -104,8 +107,8 @@ pub fn memfd(name: &str) -> io::Result<OwnedFd> {
 }
 
 pub fn execv(path: &str, args: &[String]) -> io::Error {
-    let p = cstr(path);
-    let cargs: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
+    let Ok(p) = cstr(path) else { return nul_err() };
+    let Ok(cargs) = args.iter().map(|a| cstr(a)).collect::<io::Result<Vec<CString>>>() else { return nul_err() };
     let mut ptrs: Vec<*const libc::c_char> = cargs.iter().map(|a| a.as_ptr()).collect();
     ptrs.push(std::ptr::null());
     let env: [*const libc::c_char; 1] = [std::ptr::null()];
@@ -139,9 +142,7 @@ pub fn uname_release() -> String {
 pub const fn ioc(dir: u64, ty: u64, nr: u64, size: u64) -> libc::c_ulong {
     ((dir << 30) | (size << 16) | (ty << 8) | nr) as libc::c_ulong
 }
-pub const fn iowr(ty: u64, nr: u64, size: u64) -> libc::c_ulong {
-    ioc(3, ty, nr, size)
-}
+
 pub const fn ior(ty: u64, nr: u64, size: u64) -> libc::c_ulong {
     ioc(2, ty, nr, size)
 }

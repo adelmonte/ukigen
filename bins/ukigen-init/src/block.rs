@@ -25,7 +25,8 @@ impl BlkInfo {
     }
 
     /// Rewrite a GPT-dependent reference into a concrete partition path.
-    pub fn resolve_gpt_ref(&self, d: &mut Option<DeviceRef>) {
+    /// `auto` = root autodiscovery mode; GPT attributes can add read-only to `flags`.
+    pub fn resolve_gpt_ref(&self, d: &mut Option<DeviceRef>, auto: bool, flags: &mut libc::c_ulong) {
         let Some(r) = d.as_mut() else { return };
         if !r.depends_on_gpt() {
             return;
@@ -35,8 +36,7 @@ impl BlkInfo {
             let path = dev_path_for_partition(&self.path, p.num);
             let new = match &*r {
                 DeviceRef::GptType(t) if *t == p.type_guid => {
-                    let mut root = st().root.lock().unwrap();
-                    if root.autodiscovery {
+                    if auto {
                         info!("autodiscovery: partition {path} matches root");
                         if p.attributes & GPT_ATTR_DO_NOT_AUTOMOUNT != 0 {
                             info!("autodiscovery: partition {path} has 'do not mount' GPT attribute, skip it");
@@ -44,7 +44,7 @@ impl BlkInfo {
                         }
                         if p.attributes & GPT_ATTR_READ_ONLY != 0 {
                             info!("autodiscovery: partition {path} has 'read-only' GPT attribute");
-                            root.autodiscovery_flags |= libc::MS_RDONLY;
+                            *flags |= libc::MS_RDONLY;
                         }
                     }
                     Some(path)
@@ -170,11 +170,10 @@ pub fn add_block_device(devpath: &str, is_device: bool, symlinks: Vec<String>) -
     if !blk.uuid.is_empty() {
         disk_symlink("uuid", devpath, &blk.uuid.to_string())?;
     }
-    if is_device {
-        if let Err(e) = setup_disk_symlinks(&blk) {
+    if is_device
+        && let Err(e) = setup_disk_symlinks(&blk) {
             info!("setupDiskSymlinks: {e}");
         }
-    }
     process_blk_info(blk)
 }
 
@@ -239,13 +238,12 @@ pub fn process_blk_info(mut blk: BlkInfo) -> Result<(), String> {
             } else {
                 crate::blkinfo::probe_luks_header(&m.header)
             };
-            if let Some(h) = hdr {
-                if h.matches(Some(&m.dref)) {
+            if let Some(h) = hdr
+                && h.matches(Some(&m.dref)) {
                     blk.format = "luks".into();
                     blk.uuid = h.uuid;
                     return luks::handle_block_device(&blk);
                 }
-            }
         }
         s.pending.lock().unwrap().push(blk.clone());
     }
@@ -279,10 +277,13 @@ pub fn process_blk_info(mut blk: BlkInfo) -> Result<(), String> {
 fn handle_gpt(blk: &BlkInfo) -> Result<(), String> {
     let BlkData::Gpt(parts) = &blk.data else { return Ok(()) };
     {
-        let mut r = st().root.lock().unwrap();
-        let resolve_root = if r.autodiscovery {
-            let esp = r.active_esp.clone();
-            let has = parts.iter().any(|p| Some(&p.uuid) == esp.as_ref());
+        // resolve in place under the lock: other devices read root= concurrently and must
+        // never observe it missing
+        let mut guard = st().root.lock().unwrap();
+        let r = &mut *guard;
+        let auto = r.autodiscovery;
+        let resolve_root = if auto {
+            let has = parts.iter().any(|p| Some(&p.uuid) == r.active_esp.as_ref());
             if has {
                 info!("{} table contains active ESP, use it to discover root", blk.path);
             }
@@ -290,23 +291,22 @@ fn handle_gpt(blk: &BlkInfo) -> Result<(), String> {
         } else {
             true
         };
-        let mut root = r.root.take();
-        let mut resume = r.resume.take();
-        drop(r);
+        let mut flags = r.autodiscovery_flags;
         if resolve_root {
-            blk.resolve_gpt_ref(&mut root);
+            blk.resolve_gpt_ref(&mut r.root, auto, &mut flags);
         }
-        blk.resolve_gpt_ref(&mut resume);
-        let mut r = st().root.lock().unwrap();
-        r.root = root;
-        r.resume = resume;
+        blk.resolve_gpt_ref(&mut r.resume, false, &mut flags);
+        r.autodiscovery_flags = flags;
     }
     {
         let mut l = st().luks.lock().unwrap();
+        let mut unused = 0;
         for m in l.iter_mut() {
             let mut d = Some(m.dref.clone());
-            blk.resolve_gpt_ref(&mut d);
-            m.dref = d.unwrap();
+            blk.resolve_gpt_ref(&mut d, false, &mut unused);
+            if let Some(d) = d {
+                m.dref = d;
+            }
         }
     }
     for p in parts {
@@ -349,7 +349,12 @@ fn handle_mdraid(blk: &BlkInfo) -> Result<(), String> {
         info!("mdraid array {name} is not complete, ignore it");
         return Ok(());
     }
-    add_block_device(&format!("/dev/md/{name}"), false, vec![])
+    // register under the kernel name (/dev/md127) so partition uevents, which wait for
+    // their parent by kernel name, find it; /dev/md/<name> stays a matching symlink
+    let link = format!("/dev/md/{name}");
+    let real = std::fs::canonicalize(&link).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| link.clone());
+    let links = if real != link { vec![link] } else { vec![] };
+    add_block_device(&real, false, links)
 }
 
 fn handle_lvm(blk: &BlkInfo) -> Result<(), String> {

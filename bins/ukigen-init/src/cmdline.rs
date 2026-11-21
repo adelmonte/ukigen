@@ -185,12 +185,11 @@ pub fn parse(params: &str) -> Result<Cmdline, String> {
             }
             "zfs" => c.zfs = value,
             _ => {
-                if let Some(dot) = key.find('.') {
-                    if !value.is_empty() {
+                if let Some(dot) = key.find('.')
+                    && !value.is_empty() {
                         let (m, p) = (key[..dot].replace('-', "_"), &key[dot + 1..]);
                         c.module_params.entry(m).or_default().push(format!("{p}={value}"));
                     }
-                }
             }
         }
     }

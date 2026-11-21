@@ -74,6 +74,7 @@ struct Luks1Slot {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // one per device, short-lived
 enum Header {
     V1 {
         cipher: String,
@@ -93,6 +94,10 @@ enum Header {
 pub struct Device {
     file: File,
     header_file: File,
+    /// header in a separate file: segment offsets refer to a device without metadata
+    detached: bool,
+    /// bytes at the start of the device that belong to LUKS metadata (headers + keyslots)
+    metadata_end: u64,
     pub path: String,
     pub uuid: String,
     pub label: String,
@@ -151,7 +156,7 @@ impl Device {
         }
         let version = u16::from_be_bytes([b[6], b[7]]);
         let uuid = cstr(&b[168..208]);
-        let (hdr, label, flags) = match version {
+        let (hdr, label, flags, metadata_end) = match version {
             1 => {
                 let mut slots: [Option<Luks1Slot>; 8] = Default::default();
                 for (i, s) in slots.iter_mut().enumerate() {
@@ -165,29 +170,59 @@ impl Device {
                         });
                     }
                 }
+                let key_bytes = be32(&b[108..]);
+                let cipher = format!("{}-{}", cstr(&b[8..40]), cstr(&b[40..72]));
+                check_cipher(&cipher, key_bytes as usize)?;
+                for s in slots.iter().flatten() {
+                    if s.stripes as usize != crypto::AF_STRIPES {
+                        return Err(Error::Format(format!("LUKS1 keyslot with {} stripes", s.stripes)));
+                    }
+                }
                 let hdr = Header::V1 {
-                    cipher: format!("{}-{}", cstr(&b[8..40]), cstr(&b[40..72])),
+                    cipher,
                     hash: cstr(&b[72..104]),
                     payload_offset: be32(&b[104..]),
-                    key_bytes: be32(&b[108..]),
+                    key_bytes,
                     mk_digest: b[112..132].to_vec(),
                     mk_salt: b[132..164].to_vec(),
                     mk_iter: be32(&b[164..]),
                     slots,
                 };
-                (hdr, String::new(), vec![])
+                let metadata_end = match &hdr {
+                    Header::V1 { slots, key_bytes, .. } => slots
+                        .iter()
+                        .flatten()
+                        .map(|s| s.offset_sectors as u64 * 512 + (*key_bytes as u64 * s.stripes as u64).div_ceil(512) * 512)
+                        .max()
+                        .unwrap_or(592),
+                    _ => 592,
+                };
+                (hdr, String::new(), vec![], metadata_end)
             }
             2 => {
                 let json = Self::read_luks2_json(&header_file)?;
+                let hdr_size = u64::from_be_bytes(b[8..16].try_into().unwrap());
                 let flags = json["config"]["flags"]
                     .as_array()
-                    .map(|a| a.iter().filter_map(|f| f.as_str()).map(luks2_flag_to_dm).collect())
+                    .map(|a| a.iter().filter_map(|f| f.as_str()).filter_map(luks2_flag_to_dm).collect())
                     .unwrap_or_default();
-                (Header::V2 { json }, cstr(&b[24..72]), flags)
+                let keyslots_end = json["keyslots"]
+                    .as_object()
+                    .map(|o| {
+                        o.values()
+                            .filter_map(|k| Some(num(&k["area"]["offset"])?.saturating_add(num(&k["area"]["size"])?)))
+                            .max()
+                            .unwrap_or(0)
+                    })
+                    .unwrap_or(0);
+                let config_end = hdr_size
+                    .saturating_mul(2)
+                    .saturating_add(num(&json["config"]["keyslots_size"]).unwrap_or(0));
+                (Header::V2 { json }, cstr(&b[24..72]), flags, keyslots_end.max(config_end))
             }
             v => return Err(Error::Unsupported(format!("LUKS version {v}"))),
         };
-        Ok(Device { file, header_file, path: path.into(), uuid, label, version, hdr, flags })
+        Ok(Device { file, header_file, detached: header.is_some(), metadata_end, path: path.into(), uuid, label, version, hdr, flags })
     }
 
     /// Read the JSON area of the best valid LUKS2 header copy (checksum-verified).
@@ -204,7 +239,9 @@ impl Device {
         }
         for off in offsets {
             let Ok(h) = read_at(f, off, 4096) else { continue };
-            if &h[0..6] != b"LUKS\xba\xbe" && &h[0..6] != b"SKUL\xba\xbe" {
+            // primary copy says LUKS, the secondary SKUL; each records its own offset
+            let want_magic: &[u8] = if off == 0 { b"LUKS\xba\xbe" } else { b"SKUL\xba\xbe" };
+            if &h[0..6] != want_magic || u64::from_be_bytes(h[256..264].try_into().unwrap()) != off {
                 continue;
             }
             let size = u64::from_be_bytes(h[8..16].try_into().unwrap());
@@ -216,12 +253,12 @@ impl Device {
             let Ok(mut all) = read_at(f, off, size as usize) else { continue };
             let csum: Vec<u8> = all[448..448 + 64].to_vec();
             all[448..448 + 64].fill(0);
+            use sha2::Digest;
             let ok = match alg.as_str() {
-                "sha256" => {
-                    use sha2::Digest;
-                    crypto::ct_eq(&sha2::Sha256::digest(&all), &csum[..32])
-                }
-                _ => true, // unknown checksum algorithm: accept like cryptsetup with a warning
+                "sha256" => crypto::ct_eq(&sha2::Sha256::digest(&all), &csum[..32]),
+                "sha512" => crypto::ct_eq(&sha2::Sha512::digest(&all), &csum[..64]),
+                "sha1" => crypto::ct_eq(&sha1::Sha1::digest(&all), &csum[..20]),
+                _ => false, // never trust a header copy we cannot verify
             };
             if !ok {
                 continue;
@@ -248,6 +285,18 @@ impl Device {
                 let prio = |s: &i32| json["keyslots"][s.to_string()]["priority"].as_i64().unwrap_or(1);
                 v.retain(|s| prio(s) != 0);
                 v.sort_by_key(|s| (-prio(s), *s));
+                v
+            }
+        }
+    }
+
+    /// Every keyslot, including priority-0 ("ignore") ones: an explicit key-slot= may name them.
+    pub fn all_slots(&self) -> Vec<i32> {
+        match &self.hdr {
+            Header::V1 { .. } => self.slots(),
+            Header::V2 { json } => {
+                let mut v: Vec<i32> = json["keyslots"].as_object().map(|o| o.keys().filter_map(|k| k.parse().ok()).collect()).unwrap_or_default();
+                v.sort();
                 v
             }
         }
@@ -286,17 +335,20 @@ impl Device {
         match &self.hdr {
             Header::V1 { cipher, hash, payload_offset, key_bytes, mk_digest, mk_salt, mk_iter, slots } => {
                 let s = slots.get(slot as usize).and_then(|s| s.as_ref()).ok_or_else(|| Error::Format(format!("no keyslot {slot}")))?;
-                let kb = *key_bytes as usize;
+                let kb = *key_bytes as usize; // validated in open()
                 let mut derived = Zeroizing::new(vec![0u8; kb]);
                 crypto::pbkdf2(hash, pass, &s.salt, s.iterations, &mut derived)?;
-                let len = (kb * s.stripes as usize).div_ceil(512) * 512;
+                let len = (kb * crypto::AF_STRIPES).div_ceil(512) * 512;
                 let mut material = Zeroizing::new(read_at(&self.header_file, s.offset_sectors as u64 * 512, len)?);
                 crypto::crypt_sectors(cipher, &derived, &mut material, 512, 0, false)?;
-                let mk = Zeroizing::new(crypto::af_merge(&material, kb, s.stripes as usize, hash)?);
+                let mk = crypto::af_merge(&material, kb, s.stripes as usize, hash)?;
                 let mut d = [0u8; 20];
                 crypto::pbkdf2(hash, &mk, mk_salt, *mk_iter, &mut d)?;
                 if !crypto::ct_eq(&d, mk_digest) {
                     return Err(Error::PassphraseMismatch);
+                }
+                if !self.detached && (*payload_offset as u64) * 512 < self.metadata_end {
+                    return Err(Error::Format("LUKS1 payload overlaps the keyslot area".into()));
                 }
                 Ok(Volume {
                     key: mk,
@@ -324,11 +376,16 @@ impl Device {
             return Err(Error::Unsupported(format!("keyslot type {}", ks["type"])));
         }
         let key_size = num(&ks["key_size"]).ok_or_else(|| Error::Format("keyslot key_size".into()))? as usize;
+        if key_size == 0 || key_size > crypto::MAX_KEY {
+            return Err(Error::Format(format!("keyslot key_size {key_size} out of range")));
+        }
         let area = &ks["area"];
         if area["type"] != "raw" {
             return Err(Error::Unsupported(format!("keyslot area type {}", area["type"])));
         }
         let area_key = num(&area["key_size"]).unwrap_or(key_size as u64) as usize;
+        let area_enc = area["encryption"].as_str().unwrap_or("aes-xts-plain64");
+        check_cipher(area_enc, area_key)?;
         let kdf = &ks["kdf"];
         let salt = b64decode(kdf["salt"].as_str().unwrap_or(""))?;
         let mut derived = Zeroizing::new(vec![0u8; area_key]);
@@ -337,16 +394,16 @@ impl Device {
                 kdf["hash"].as_str().unwrap_or("sha256"),
                 pass,
                 &salt,
-                num(&kdf["iterations"]).unwrap_or(1000) as u32,
+                u32::try_from(num(&kdf["iterations"]).unwrap_or(1000)).map_err(|_| Error::Format("pbkdf2 iterations".into()))?,
                 &mut derived,
             )?,
             Some(t @ ("argon2i" | "argon2id")) => crypto::argon2(
                 t == "argon2id",
                 pass,
                 &salt,
-                num(&kdf["time"]).unwrap_or(4) as u32,
-                num(&kdf["memory"]).unwrap_or(1 << 20) as u32,
-                num(&kdf["cpus"]).unwrap_or(4) as u32,
+                u32::try_from(num(&kdf["time"]).unwrap_or(4)).unwrap_or(u32::MAX),
+                u32::try_from(num(&kdf["memory"]).unwrap_or(1 << 20)).unwrap_or(u32::MAX),
+                u32::try_from(num(&kdf["cpus"]).unwrap_or(4)).unwrap_or(u32::MAX),
                 &mut derived,
             )?,
             t => return Err(Error::Unsupported(format!("kdf {t:?}"))),
@@ -355,13 +412,16 @@ impl Device {
         if af["type"] != "luks1" {
             return Err(Error::Unsupported(format!("af type {}", af["type"])));
         }
-        let stripes = num(&af["stripes"]).unwrap_or(4000) as usize;
+        let stripes = num(&af["stripes"]).unwrap_or(0) as usize;
+        if stripes != crypto::AF_STRIPES {
+            return Err(Error::Format(format!("keyslot with {stripes} AF stripes")));
+        }
         let af_hash = af["hash"].as_str().unwrap_or("sha256");
         let offset = num(&area["offset"]).ok_or_else(|| Error::Format("keyslot area offset".into()))?;
         let len = (key_size * stripes).div_ceil(512) * 512;
         let mut material = Zeroizing::new(read_at(&self.header_file, offset, len)?);
-        crypto::crypt_sectors(area["encryption"].as_str().unwrap_or("aes-xts-plain64"), &derived, &mut material, 512, 0, false)?;
-        let mk = Zeroizing::new(crypto::af_merge(&material, key_size, stripes, af_hash)?);
+        crypto::crypt_sectors(area_enc, &derived, &mut material, 512, 0, false)?;
+        let mk = crypto::af_merge(&material, key_size, stripes, af_hash)?;
 
         // find the digest covering this keyslot and verify
         let digests = json["digests"].as_object().ok_or_else(|| Error::Format("no digests".into()))?;
@@ -374,12 +434,15 @@ impl Device {
             return Err(Error::Unsupported(format!("digest type {}", dg["type"])));
         }
         let want = b64decode(dg["digest"].as_str().unwrap_or(""))?;
+        if want.is_empty() || want.len() > 64 {
+            return Err(Error::Format("bad digest length".into()));
+        }
         let mut got = vec![0u8; want.len()];
         crypto::pbkdf2(
             dg["hash"].as_str().unwrap_or("sha256"),
             &mk,
             &b64decode(dg["salt"].as_str().unwrap_or(""))?,
-            num(&dg["iterations"]).unwrap_or(1000) as u32,
+            u32::try_from(num(&dg["iterations"]).unwrap_or(1000)).map_err(|_| Error::Format("digest iterations".into()))?,
             &mut got,
         )?;
         if !crypto::ct_eq(&got, &want) {
@@ -397,7 +460,6 @@ impl Device {
             Value::String(s) if s == "dynamic" => None,
             v => num(v),
         };
-        let mut flags = self.flags.clone();
         if let Some(seg_flags) = seg["flags"].as_array() {
             for f in seg_flags.iter().filter_map(|f| f.as_str()) {
                 if f.starts_with("backup-") || f == "in-reencryption" {
@@ -405,15 +467,30 @@ impl Device {
                 }
             }
         }
-        flags.dedup();
+        // The JSON is unauthenticated: an attacker with write access could point the
+        // segment at plaintext with cipher_null and capture the real key once the user
+        // unlocks. Only accept real ciphers, sane sizes and data outside the metadata.
+        let encryption = seg["encryption"].as_str().ok_or_else(|| Error::Format("segment without encryption".into()))?.to_string();
+        check_cipher(&encryption, mk.len())?;
+        let offset = num(&seg["offset"]).ok_or_else(|| Error::Format("segment offset".into()))?;
+        let sector_size = num(&seg["sector_size"]).unwrap_or(512);
+        if ![512, 1024, 2048, 4096].contains(&sector_size) || offset % 512 != 0 {
+            return Err(Error::Format(format!("bad segment geometry (offset {offset}, sector {sector_size})")));
+        }
+        if !self.detached && offset < self.metadata_end {
+            return Err(Error::Format("data segment overlaps the LUKS2 metadata".into()));
+        }
+        if size_bytes.is_some_and(|s| s == 0 || s % sector_size != 0) {
+            return Err(Error::Format("bad segment size".into()));
+        }
         Ok(Volume {
             key: mk,
-            encryption: seg["encryption"].as_str().unwrap_or("aes-xts-plain64").to_string(),
-            offset_sectors: num(&seg["offset"]).unwrap_or(0) / 512,
+            encryption,
+            offset_sectors: offset / 512,
             iv_tweak: num(&seg["iv_tweak"]).unwrap_or(0),
-            sector_size: num(&seg["sector_size"]).unwrap_or(512) as u32,
+            sector_size: sector_size as u32,
             size_bytes,
-            flags,
+            flags: self.flags.clone(),
             uuid: self.uuid.clone(),
             version: 2,
             device: self.path.clone(),
@@ -425,8 +502,35 @@ impl Device {
     }
 }
 
-pub fn luks2_flag_to_dm(f: &str) -> String {
-    f.replace('-', "_")
+/// LUKS2 config flag -> dm-crypt optional parameter; unknown flags are ignored.
+pub fn luks2_flag_to_dm(f: &str) -> Option<String> {
+    match f {
+        "allow-discards" | "same-cpu-crypt" | "submit-from-crypt-cpus" | "no-read-workqueue" | "no-write-workqueue" => {
+            Some(f.replace('-', "_"))
+        }
+        _ => None,
+    }
+}
+
+/// dm-crypt parameters we pass to the kernel from the caller (rd.luks.options / crypttab).
+const DM_FLAGS: &[&str] = &["allow_discards", "same_cpu_crypt", "submit_from_crypt_cpus", "no_read_workqueue", "no_write_workqueue"];
+
+/// Only real ciphers with key sizes that fit the mode (no cipher_null, capi:, ecb, ...).
+pub fn check_cipher(spec: &str, key_len: usize) -> Result<(), Error> {
+    let c = crypto::parse_cipher(spec)?;
+    let cipher_ok = matches!(c.cipher.as_str(), "aes" | "serpent" | "twofish" | "camellia");
+    let mode_ok = matches!(
+        (c.mode.as_str(), c.iv.as_str(), c.iv_hash.as_str()),
+        ("xts", "plain64" | "plain", "") | ("cbc", "essiv", "sha256") | ("cbc", "plain64" | "plain", "")
+    );
+    if !cipher_ok || !mode_ok || spec.contains(' ') {
+        return Err(Error::Unsupported(format!("cipher {spec:?}")));
+    }
+    let key_ok = if c.mode == "xts" { matches!(key_len, 32 | 48 | 64) } else { matches!(key_len, 16 | 24 | 32) };
+    if !key_ok {
+        return Err(Error::Format(format!("key length {key_len} does not fit cipher {spec}")));
+    }
+    Ok(())
 }
 
 impl Volume {
@@ -434,12 +538,17 @@ impl Volume {
     pub fn setup_mapper(&self, name: &str, extra_flags: &[String], cookie: u32) -> Result<u64, Error> {
         let dev = File::open(&self.device).map_err(|e| io(&self.device, e))?;
         let dev_size = dm::block_size(&dev).map_err(|e| io(&self.device, e))?;
+        let avail = (dev_size / 512).checked_sub(self.offset_sectors).ok_or_else(|| Error::Format("device smaller than LUKS offset".into()))?;
         let length = match self.size_bytes {
-            Some(s) => s / 512,
-            None => (dev_size / 512).checked_sub(self.offset_sectors).ok_or_else(|| Error::Format("device smaller than LUKS offset".into()))?,
+            Some(s) if s / 512 <= avail => s / 512,
+            Some(_) => return Err(Error::Format("LUKS segment extends beyond the device".into())),
+            None => avail,
         };
         let mut flags: Vec<String> = self.flags.clone();
         for f in extra_flags {
+            if !DM_FLAGS.contains(&f.as_str()) {
+                return Err(Error::Unsupported(format!("dm-crypt flag {f:?}")));
+            }
             if !flags.contains(f) {
                 flags.push(f.clone());
             }
@@ -449,17 +558,17 @@ impl Volume {
             // cryptsetup uses sector-sized IVs for LUKS2 large sectors
             flags.push("iv_large_sectors".into());
         }
-        let hexkey: Zeroizing<String> = Zeroizing::new(self.key.iter().map(|b| format!("{b:02x}")).collect());
-        let mut params = Zeroizing::new(format!(
-            "{} {} {} {} {}",
-            self.encryption,
-            hexkey.as_str(),
-            self.iv_tweak,
-            self.device,
-            self.offset_sectors
-        ));
+        // Build the table in one pre-sized zeroizing buffer: no reallocation leaves key copies behind.
+        use std::fmt::Write;
+        let mut params = Zeroizing::new(String::with_capacity(self.encryption.len() + self.key.len() * 2 + self.device.len() + 256));
+        params.push_str(&self.encryption);
+        params.push(' ');
+        for b in self.key.iter() {
+            let _ = write!(params, "{b:02x}");
+        }
+        let _ = write!(params, " {} {} {}", self.iv_tweak, self.device, self.offset_sectors);
         if !flags.is_empty() {
-            params.push_str(&format!(" {} {}", flags.len(), flags.join(" ")));
+            let _ = write!(params, " {} {}", flags.len(), flags.join(" "));
         }
         let uuid = format!("CRYPT-LUKS{}-{}-{name}", self.version, self.uuid.replace('-', ""));
         dm::create_crypt(name, &uuid, length, &params, cookie)
