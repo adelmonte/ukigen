@@ -2,6 +2,17 @@
 
 use std::io::{self, Read};
 
+/// Upper bound for a decompressed kernel; guards against decompression bombs.
+const MAX_KERNEL: u64 = 1 << 30;
+
+fn read_capped<R: Read>(r: R, out: &mut Vec<u8>) -> io::Result<()> {
+    let n = r.take(MAX_KERNEL + 1).read_to_end(out)?;
+    if n as u64 > MAX_KERNEL {
+        return Err(io::Error::other("decompressed kernel is larger than 1 GiB"));
+    }
+    Ok(())
+}
+
 fn unsupported(what: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -11,19 +22,19 @@ fn unsupported(what: &str) -> io::Error {
 
 fn gzip(d: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    flate2::read::MultiGzDecoder::new(d).read_to_end(&mut out)?;
+    read_capped(flate2::read::MultiGzDecoder::new(d), &mut out)?;
     Ok(out)
 }
 
 fn zstd(d: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    zstd::stream::read::Decoder::new(d)?.read_to_end(&mut out)?;
+    read_capped(zstd::stream::read::Decoder::new(d)?, &mut out)?;
     Ok(out)
 }
 
 fn lz4(d: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    lz4_flex::frame::FrameDecoder::new(d).read_to_end(&mut out)?;
+    read_capped(lz4_flex::frame::FrameDecoder::new(d), &mut out)?;
     Ok(out)
 }
 

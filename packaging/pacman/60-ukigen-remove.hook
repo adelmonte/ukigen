@@ -1,10 +1,13 @@
+# Phase 1 (before files go away): remember which UKIs the removed kernels built.
+# Nothing is deleted here: an upgrade also "removes" the old vmlinuz path, and the
+# UKI the machine boots from must stay until the new one exists.
 [Trigger]
 Type = Path
 Operation = Remove
 Target = usr/lib/modules/*/vmlinuz
 
 [Action]
-Description = Removing unified kernel images (ukigen)...
+Description = Recording unified kernel images to remove (ukigen)...
 When = PreTransaction
 Exec = /usr/bin/ukigen remove
 NeedsTargets

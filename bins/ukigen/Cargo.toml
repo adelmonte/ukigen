@@ -9,3 +9,4 @@ ukigen-core.workspace = true
 ukigen-initrd.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+memmap2.workspace = true

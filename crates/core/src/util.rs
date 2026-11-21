@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -59,20 +59,41 @@ where
     res
 }
 
-/// Re-apply 0777 & ~umask (ukify does this after signing).
-pub fn chmod_exec_umask(path: &Path) -> io::Result<()> {
-    // SAFETY: umask is process-global but we restore it immediately.
-    let mask = unsafe {
-        let m = libc_umask(0);
-        libc_umask(m);
-        m
+/// A unique, not-yet-existing temp path in the same directory as `path`.
+pub fn sibling_temp(path: &Path) -> io::Result<PathBuf> {
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
     };
-    fs::set_permissions(path, fs::Permissions::from_mode(0o777 & !mask))
+    let name = path.file_name().ok_or_else(|| io::Error::other("output path has no file name"))?;
+    Ok(dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), unique_suffix())))
 }
 
-unsafe extern "C" {
-    #[link_name = "umask"]
-    fn libc_umask(mask: u32) -> u32;
+/// fsync `tmp` (optionally), rename it over `dest`, fsync the directory.
+pub fn commit_temp(tmp: &Path, dest: &Path, durable: bool) -> io::Result<()> {
+    if durable {
+        File::open(tmp)?.sync_all()?;
+    }
+    fs::rename(tmp, dest)?;
+    if durable {
+        if let Some(d) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Ok(d) = File::open(d) {
+                let _ = d.sync_all();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Re-apply 0777 & ~umask (ukify does this after signing). The umask is read from
+/// /proc so we never change the process-wide value.
+pub fn chmod_exec_umask(path: &Path) -> io::Result<()> {
+    let mask = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Umask:").map(|v| v.trim().to_string())))
+        .and_then(|v| u32::from_str_radix(&v, 8).ok())
+        .unwrap_or(0o022);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o777 & !mask))
 }
 
 pub struct TempDir(PathBuf);
@@ -97,7 +118,6 @@ impl Drop for TempDir {
     }
 }
 
-use std::os::unix::fs::DirBuilderExt;
 
 pub fn which(name: &str) -> Option<PathBuf> {
     if name.contains('/') {

@@ -9,6 +9,6 @@ case "$COMMAND" in
         exec /usr/bin/ukigen run --kernel "$KERNEL_VERSION"
         ;;
     remove)
-        echo "usr/lib/modules/$KERNEL_VERSION/vmlinuz" | exec /usr/bin/ukigen remove
+        echo "usr/lib/modules/$KERNEL_VERSION/vmlinuz" | exec /usr/bin/ukigen remove --now
         ;;
 esac

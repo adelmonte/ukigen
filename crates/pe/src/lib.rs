@@ -29,6 +29,8 @@ pub enum PeError {
         need: usize,
         have: usize,
     },
+    #[error("Section {0} would make the image larger than 4 GiB")]
+    TooLarge(String),
     #[error("Bad section name: {0:?}")]
     BadName(String),
 }
@@ -276,6 +278,28 @@ impl Image<'_> {
     }
 }
 
+fn section_table_end(pe: &Pe) -> usize {
+    pe.section_table + pe.sections.len() * SECTION_HEADER_SIZE
+}
+
+/// Reject stubs whose headers/sections point outside the file (crafted or truncated input).
+fn validate_layout(pe: &Pe, len: usize) -> Result<()> {
+    if pe.file_alignment == 0 || !pe.file_alignment.is_power_of_two() || pe.section_alignment == 0 {
+        return Err(PeError::Format("bad file/section alignment"));
+    }
+    let table_end = section_table_end(pe);
+    if table_end > len {
+        return Err(PeError::Format("section table beyond end of file"));
+    }
+    for s in &pe.sections {
+        let (p, n) = (s.pointer_to_raw_data as usize, s.size_of_raw_data as usize);
+        if n != 0 && (p < table_end || p + n > len) {
+            return Err(PeError::Format("section raw data outside the file"));
+        }
+    }
+    Ok(())
+}
+
 pub fn check_section_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 8 || !name.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
     {
@@ -294,15 +318,17 @@ pub fn add_sections<'a>(
 ) -> Result<Image<'a>> {
     let mut head = stub.to_vec();
     let mut pe = Pe::parse(&head)?;
+    validate_layout(&pe, head.len())?;
 
     // Strip symbol/string table if it sits at the very end of the file.
     if pe.pointer_to_symbol_table != 0 {
         let st = pe.pointer_to_symbol_table as usize;
-        let mut size = 18 * pe.number_of_symbols as usize;
-        if let Ok(strsz) = rd32(&head, st + size) {
-            size += strsz as usize;
+        let mut size = 18usize.saturating_mul(pe.number_of_symbols as usize);
+        if let Ok(strsz) = rd32(&head, st.saturating_add(size)) {
+            size = size.saturating_add(strsz as usize);
         }
-        if st + size == head.len() {
+        // only if it is really trailing data (never inside the headers)
+        if st >= section_table_end(&pe) && st.checked_add(size) == Some(head.len()) {
             head.truncate(st);
             wr32(&mut head, pe.coff + 8, 0);
             wr32(&mut head, pe.coff + 12, 0);
@@ -344,6 +370,9 @@ pub fn add_sections<'a>(
 
     // Pad SizeOfHeaders to the file alignment to make room for section headers.
     let soh = round_up(pe.size_of_headers as usize, fa);
+    if soh > head.len() {
+        return Err(PeError::Format("SizeOfHeaders beyond end of file"));
+    }
     wr32(&mut head, pe.opt + 60, soh as u32);
     let mut pe = Pe::parse(&head)?;
 
@@ -374,10 +403,11 @@ pub fn add_sections<'a>(
         let data_len = sec.data.as_slice().len();
         let ptr = round_up(len, fa);
         let rawsz = round_up(data_len, fa);
-        let va = round_up(
-            last.virtual_address as usize + last.virtual_size as usize,
-            sa,
-        );
+        let va = round_up(last.virtual_address as usize + last.virtual_size as usize, sa);
+        // PE fields are 32-bit: refuse instead of silently wrapping (>4 GiB images)
+        if [data_len, ptr, rawsz, va, ptr + rawsz, va + data_len].iter().any(|&v| v > u32::MAX as usize) {
+            return Err(PeError::TooLarge(sec.name));
+        }
         let mut ch = SCN_MEM_READ;
         if sec.name == ".linux" {
             ch |= SCN_CNT_CODE;
@@ -406,6 +436,9 @@ pub fn add_sections<'a>(
                 });
             }
             let p = s.pointer_to_raw_data as usize;
+            if p + have > head.len() {
+                return Err(PeError::Format("section raw data beyond end of file"));
+            }
             head[p..p + data_len].copy_from_slice(sec.data.as_slice());
             head[p + data_len..p + have].fill(0);
             s.virtual_size = data_len as u32;
@@ -455,27 +488,6 @@ pub fn add_sections<'a>(
     wr32(&mut head, pe.opt + 56, soi as u32);
 
     Ok(Image { head, tail, len })
-}
-
-/// Standard PE checksum (as computed by pefile's generate_checksum / imagehlp).
-pub fn pe_checksum(d: &[u8], checksum_offset: usize) -> u32 {
-    let mut sum: u64 = 0;
-    let mut i = 0;
-    while i + 1 < d.len() {
-        if i == checksum_offset || i == checksum_offset + 2 {
-            i += 2;
-            continue;
-        }
-        sum += u16::from_le_bytes([d[i], d[i + 1]]) as u64;
-        sum = (sum & 0xffff) + (sum >> 16);
-        i += 2;
-    }
-    if d.len() % 2 == 1 {
-        sum += d[d.len() - 1] as u64;
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    sum = (sum & 0xffff) + (sum >> 16);
-    (sum as u32).wrapping_add(d.len() as u32)
 }
 
 #[cfg(test)]

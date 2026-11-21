@@ -487,7 +487,7 @@ fn find_opt(name: &str) -> Option<&'static Opt> {
     OPTS.iter().find(|o| o.names.contains(&name))
 }
 
-fn check_choice(o: &Opt, _name: &str, v: &str) -> Result<(), Fail> {
+fn check_choice(o: &Opt, v: &str) -> Result<(), Fail> {
     if !o.choices.is_empty() && !o.choices.contains(&v) {
         let list = o
             .choices
@@ -510,11 +510,14 @@ pub enum Parsed {
 
 /// argparse-compatible command-line parsing (allow_abbrev=False, intermixed positionals).
 pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
+    // owned so clustered short flags ("-jx") can be split into "-j" "-x"
+    let mut args: Vec<String> = args.to_vec();
     let mut ns = Ns::default();
     let mut i = 0;
     let mut only_pos = false;
     while i < args.len() {
-        let a = &args[i];
+        let a = args[i].clone();
+        let a = &a;
         i += 1;
         if only_pos || a == "-" || !a.starts_with('-') {
             ns.positional.push(a.clone());
@@ -529,8 +532,8 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
                 Some((n, v)) => (format!("--{n}"), Some(v.to_string())),
                 None => (a.clone(), None),
             }
-        } else if a.len() > 2 {
-            // -oFILE / -cFILE
+        } else if a.len() > 2 && a.is_char_boundary(2) {
+            // -oFILE / -cFILE (or a cluster like -jx, split below)
             (a[..2].to_string(), Some(a[2..].to_string()))
         } else {
             (a.clone(), None)
@@ -552,17 +555,25 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
             // argparse collects unknown options; ukify then reports them.
             return Err(fail(format!("Unknown option: {name}")));
         };
-        let mut take_value = |ns: &Ns| -> Result<String, Fail> {
-            let _ = ns;
+        // a short no-value flag with trailing chars is a cluster: "-jx" == "-j -x"
+        let inline = if !name.starts_with("--")
+            && matches!(o.kind, Kind::Flag | Kind::ConstJson | Kind::Help | Kind::Version)
+        {
+            if let Some(rest) = inline {
+                args.insert(i, format!("-{rest}"));
+            }
+            None
+        } else {
+            inline
+        };
+        let mut take_value = || -> Result<String, Fail> {
             if let Some(v) = inline.clone() {
                 return Ok(v);
             }
+            // argparse: anything starting with '-' (except negative numbers) is not a value
+            let is_negative_number = |v: &str| v.len() > 1 && v[1..].parse::<f64>().is_ok();
             match args.get(i) {
-                Some(v)
-                    if !(v.starts_with('-')
-                        && v.len() > 1
-                        && find_opt(v.split('=').next().unwrap()).is_some()) =>
-                {
+                Some(v) if !(v.starts_with('-') && v.len() > 1 && !is_negative_number(v)) => {
                     i += 1;
                     Ok(v.clone())
                 }
@@ -581,16 +592,7 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
                 print!("{}", help_text());
                 return Ok(Parsed::Exit(0));
             }
-            Kind::Flag => {
-                if let Some(v) = &inline {
-                    return Err(usage(format!(
-                        "argument {}: ignored explicit argument '{v}'",
-                        o.names.join("/")
-                    )));
-                }
-                ns.bools.insert(o.dest, true);
-            }
-            Kind::BoolOpt => {
+            Kind::Flag | Kind::BoolOpt => {
                 if let Some(v) = &inline {
                     return Err(usage(format!(
                         "argument {}: ignored explicit argument '{v}'",
@@ -603,12 +605,12 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, Fail> {
                 ns.set("json", "pretty".into());
             }
             Kind::Value => {
-                let v = take_value(&ns)?;
-                check_choice(o, &name, &v)?;
+                let v = take_value()?;
+                check_choice(o, &v)?;
                 ns.set(o.dest, v);
             }
             Kind::Append => {
-                let v = take_value(&ns)?;
+                let v = take_value()?;
                 ns.lists.entry(o.dest).or_default().push(v);
             }
         }
@@ -631,7 +633,7 @@ pub fn help_text() -> String {
         s.push_str(&format!("  {n:<40} {}\n", o.help));
     }
     s.push_str("\nconfig file:\n");
-    let mut prev = "";
+    let mut prev = String::new();
     for o in OPTS {
         if let Some(k) = o.config_key {
             let (sec, key) = k.split_once('/').unwrap();
@@ -643,7 +645,7 @@ pub fn help_text() -> String {
             if sec != prev {
                 s.push_str(&format!("  [{sec}]\n"));
             }
-            prev = Box::leak(sec.into_boxed_str());
+            prev = sec;
             s.push_str(&format!("  {key} = {}\n", o.dest.to_uppercase()));
         }
     }
@@ -780,7 +782,7 @@ fn apply_config(ns: &mut Ns) -> Result<(), Fail> {
                 }
             }
             _ => {
-                check_choice(o, o.names[0], &value)?;
+                check_choice(o, &value)?;
                 // config_set for these two, config_set_if_unset for the rest
                 if matches!(o.dest, "sb_certdir" | "sb_cert_validity") || ns.get(o.dest).is_none() {
                     ns.set(o.dest, value);
@@ -1300,11 +1302,6 @@ fn join_initrds(paths: &[PathBuf]) -> Result<Option<Blob>, Fail> {
     }
 }
 
-fn read_env_id(text: &str) -> Option<String> {
-    text.lines()
-        .find_map(|l| l.strip_prefix("ID="))
-        .map(|v| v.trim_matches(['"', '\'']).to_string())
-}
 
 /// Build a UKI (or addon). Returns the output path.
 pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
@@ -1452,11 +1449,9 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         ".pcrpkey",
         c.pcrpkey.as_deref().map(load).transpose()?,
     )?;
-    let linux_bytes_for_sbat: Option<Vec<u8>> = None;
-    let _ = linux_bytes_for_sbat;
     let linux_path = linux.as_ref().map(|(p, _)| p.clone());
     let linux_blob = linux.map(|(_, b)| b);
-    // Keep a handle to the kernel bytes for SBAT merging after it's moved into the section list.
+    // remember where .linux lands: its .sbat is merged from the section list below
     let linux_idx = if let Some(b) = linux_blob {
         push(&mut secs, ".linux", Some(b))?;
         Some(secs.len() - 1)
@@ -1603,13 +1598,7 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
             )?;
         }
     }
-    let _ = read_env_id;
-
-    let unsigned_out = if sign_args {
-        tmpdir.path().join("uki")
-    } else {
-        output.clone()
-    };
+    let unsigned_out = if sign_args { tmpdir.path().join("uki") } else { output.clone() };
     let new: Vec<NewSection> = secs
         .iter()
         .map(|s| NewSection::new(s.name.clone(), Data::Borrowed(s.blob.bytes())))
@@ -1624,8 +1613,15 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
     drop(image);
 
     if sign_args {
-        sign(c, &unsigned_out, &output)?;
-        util::chmod_exec_umask(&output)?;
+        // sign next to the output, then rename over it: never a half-written UKI on the ESP
+        let signed = util::sibling_temp(&output)?;
+        let r = sign(c, &unsigned_out, &signed)
+            .and_then(|_| util::chmod_exec_umask(&signed).map_err(Fail::from))
+            .and_then(|_| util::commit_temp(&signed, &output, c.durable).map_err(Fail::from));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&signed);
+        }
+        r?;
     }
     if !c.quiet {
         eprintln!(

@@ -64,7 +64,7 @@ fn parse_uuid(s: &str) -> Option<[u8; 16]> {
         .trim_end_matches('}')
         .replace('-', "");
     let hex = hex.strip_prefix("urn:uuid:").unwrap_or(&hex);
-    if hex.len() != 32 {
+    if hex.len() != 32 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let mut b = [0u8; 16];
@@ -88,8 +88,10 @@ const DEVICE_TYPE_UEFI_FW: u32 = 2;
 
 fn walk_json(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(dir)? {
-        let p = e?.path();
-        if p.is_dir() {
+        let e = e?;
+        let p = e.path();
+        // like Python's rglob: do not follow directory symlinks (no loops)
+        if e.file_type()?.is_dir() {
             walk_json(&p, out)?;
         } else if p.extension().is_some_and(|x| x == "json") {
             out.push(p);

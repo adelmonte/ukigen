@@ -12,7 +12,10 @@ commands:
   (none) | run       build initramfs + UKI for every installed kernel (see /etc/ukigen.toml)
   list               show installed kernels and where their UKIs go
   hook               pacman hook entry point (reads targets on stdin)
-  remove             delete UKIs for removed kernels (reads targets on stdin)
+  remove [--finish|--now]
+                     record (pre-transaction) / delete (post-transaction) UKIs of removed
+                     kernels; reads targets on stdin. Images an installed kernel still
+                     builds (e.g. same pkgbase after an upgrade) are never deleted.
   build ...          build one UKI (ukify-compatible flags)
   inspect FILE       show UKI sections
   ukify ...          full ukify/eukify command line
@@ -77,7 +80,7 @@ fn parse_run_opts(args: &[String]) -> Result<run::RunOpts, String> {
             _ => return Err(format!("unknown option {a}\n\n{USAGE}")),
         }
     }
-    ukigen_initrd::log::set_verbose(false);
+    ukigen_initrd::log::set_verbose(o.verbose);
     Ok(o)
 }
 
@@ -117,7 +120,15 @@ fn ukigen_main(args: &[String]) -> i32 {
             }
             run::run(&o)
         }),
-        "remove" => parse_run_opts(rest).and_then(|o| run::remove(&o, &read_stdin())),
+        "remove" => {
+            let phase = match rest.first().map(String::as_str) {
+                Some("--finish") => "finish",
+                Some("--now") => "now",
+                _ => "record",
+            };
+            let rest = if phase == "record" { rest } else { &rest[1..] };
+            parse_run_opts(rest).and_then(|o| run::remove(&o, &read_stdin(), phase))
+        }
         "list" => parse_run_opts(rest).and_then(|mut o| {
             o.dry_run = true;
             run::run(&o)

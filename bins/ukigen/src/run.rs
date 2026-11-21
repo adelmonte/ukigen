@@ -109,11 +109,10 @@ pub fn discover_kernels(modules_root: &Path) -> Vec<Kernel> {
             continue;
         }
         let kver = e.file_name().to_string_lossy().into_owned();
-        let pkgbase = std::fs::read_to_string(dir.join("pkgbase"))
-            .map(|s| s.trim().to_string())
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| kver.clone());
+        if !valid_component(&kver) {
+            continue;
+        }
+        let pkgbase = read_pkgbase(&dir, &kver);
         out.push(Kernel {
             kver,
             pkgbase,
@@ -122,6 +121,23 @@ pub fn discover_kernels(modules_root: &Path) -> Vec<Kernel> {
     }
     out.sort_by(|a, b| a.pkgbase.cmp(&b.pkgbase).then(a.kver.cmp(&b.kver)));
     out
+}
+
+/// A single path component that is safe to put into a file name.
+pub fn valid_component(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\0']) && s.len() < 200
+}
+
+/// pkgbase from `<moddir>/pkgbase`, falling back to the kernel version when missing or unsafe.
+fn read_pkgbase(dir: &Path, kver: &str) -> String {
+    match std::fs::read_to_string(dir.join("pkgbase")).map(|s| s.trim().to_string()) {
+        Ok(p) if valid_component(&p) => p,
+        Ok(p) if !p.is_empty() => {
+            eprintln!("ukigen: ignoring unsafe pkgbase {p:?} in {}", dir.display());
+            kver.to_string()
+        }
+        _ => kver.to_string(),
+    }
 }
 
 fn statfs_is_vfat(p: &Path) -> bool {
@@ -223,6 +239,14 @@ fn microcode_files(mode: &str) -> Vec<PathBuf> {
     }
 }
 
+/// systemd >= 256 stubs understand a separate .ucode section; they contain that name.
+fn stub_supports_ucode(stub: &Path) -> Result<bool, String> {
+    let f = std::fs::File::open(stub).map_err(|e| format!("stub {}: {e}", stub.display()))?;
+    // SAFETY: read-only map of a root-owned stub; a concurrent change only affects this check.
+    let m = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("stub {}: {e}", stub.display()))?;
+    Ok(memfind(&m, b".ucode").is_some())
+}
+
 fn concat_files(files: &[PathBuf]) -> std::io::Result<Vec<u8>> {
     let mut v = Vec::new();
     for f in files {
@@ -248,6 +272,56 @@ struct Job {
     s: Settings,
 }
 
+/// Every image (default + enabled presets) one kernel produces.
+fn jobs_for(fc: &FileConfig, k: &Kernel) -> Vec<Job> {
+    let base = fc.defaults.merge(fc.kernel.get(&k.pkgbase).unwrap_or(&Settings::default()));
+    let mut jobs = vec![Job { kernel: k.clone(), preset: None, suffix: String::new(), s: base.clone() }];
+    for (name, p) in &fc.preset {
+        if p.enabled == Some(false) {
+            continue;
+        }
+        jobs.push(Job {
+            kernel: k.clone(),
+            preset: Some(name.clone()),
+            suffix: p.suffix.clone().unwrap_or_else(|| format!("-{name}")),
+            s: base.merge(&p.settings),
+        });
+    }
+    jobs
+}
+
+fn os_release_path(s: &Settings) -> PathBuf {
+    s.os_release.clone().map(PathBuf::from).unwrap_or_else(|| {
+        if Path::new("/etc/os-release").exists() { "/etc/os-release".into() } else { "/usr/lib/os-release".into() }
+    })
+}
+
+/// Where a job's UKI goes. The rendered file name must be a single safe path component.
+fn output_path(j: &Job, esp: Result<&PathBuf, &String>) -> Result<PathBuf, String> {
+    let s = &j.s;
+    let k = &j.kernel;
+    let name = s
+        .name
+        .clone()
+        .unwrap_or("{os_id}-{pkgbase}{suffix}.efi".into())
+        .replace("{os_id}", &os_id(&os_release_path(s)))
+        .replace("{pkgbase}", &k.pkgbase)
+        .replace("{kver}", &k.kver)
+        .replace("{suffix}", &j.suffix);
+    if !valid_component(&name) {
+        return Err(format!("output name {name:?} is not a plain file name"));
+    }
+    let out_dir = s.output_dir.clone().unwrap_or("EFI/Linux".into());
+    if Path::new(&out_dir).components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(format!("output_dir {out_dir:?} must not contain '..'"));
+    }
+    Ok(if Path::new(&out_dir).is_absolute() {
+        PathBuf::from(&out_dir).join(&name)
+    } else {
+        esp.map_err(|e| e.clone())?.join(&out_dir).join(&name)
+    })
+}
+
 pub fn run(o: &RunOpts) -> Result<(), String> {
     let fc = load_config(&o.config, o.config_explicit)?;
     let mut kernels = discover_kernels(&o.modules_root);
@@ -263,31 +337,7 @@ pub fn run(o: &RunOpts) -> Result<(), String> {
     if kernels.is_empty() {
         return Err(format!("no kernels found in {}", o.modules_root.display()));
     }
-    let mut jobs = Vec::new();
-    for k in &kernels {
-        let base = fc
-            .defaults
-            .merge(fc.kernel.get(&k.pkgbase).unwrap_or(&Settings::default()));
-        jobs.push(Job {
-            kernel: k.clone(),
-            preset: None,
-            suffix: String::new(),
-            s: base.clone(),
-        });
-        for (name, p) in &fc.preset {
-            if p.enabled == Some(false) {
-                continue;
-            }
-            let s = base.merge(&p.settings);
-            let suffix = p.suffix.clone().unwrap_or_else(|| format!("-{name}"));
-            jobs.push(Job {
-                kernel: k.clone(),
-                preset: Some(name.clone()),
-                suffix,
-                s,
-            });
-        }
-    }
+    let jobs: Vec<Job> = kernels.iter().flat_map(|k| jobs_for(&fc, k)).collect();
     let esp = detect_esp(fc.defaults.esp.as_deref());
     let mut failed = 0;
     for j in jobs {
@@ -309,27 +359,8 @@ pub fn run(o: &RunOpts) -> Result<(), String> {
 fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(), String> {
     let s = &j.s;
     let k = &j.kernel;
-    let os_release = s.os_release.clone().map(PathBuf::from).unwrap_or_else(|| {
-        if Path::new("/etc/os-release").exists() {
-            "/etc/os-release".into()
-        } else {
-            "/usr/lib/os-release".into()
-        }
-    });
-    let name = s
-        .name
-        .clone()
-        .unwrap_or("{os_id}-{pkgbase}{suffix}.efi".into())
-        .replace("{os_id}", &os_id(&os_release))
-        .replace("{pkgbase}", &k.pkgbase)
-        .replace("{kver}", &k.kver)
-        .replace("{suffix}", &j.suffix);
-    let out_dir = s.output_dir.clone().unwrap_or("EFI/Linux".into());
-    let output = if Path::new(&out_dir).is_absolute() {
-        PathBuf::from(&out_dir).join(&name)
-    } else {
-        esp.map_err(|e| e.clone())?.join(&out_dir).join(&name)
-    };
+    let os_release = os_release_path(s);
+    let output = output_path(j, esp)?;
 
     let efi_arch = ukify::guess_efi_arch().map_err(|e| e.msg)?;
     let stub = s
@@ -337,8 +368,7 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
         .clone()
         .map(PathBuf::from)
         .unwrap_or_else(|| ukify::default_stub(&efi_arch, true));
-    let stub_bytes = std::fs::read(&stub).map_err(|e| format!("stub {}: {e}", stub.display()))?;
-    let ucode_section = memfind(&stub_bytes, b".ucode").is_some();
+    let ucode_section = stub_supports_ucode(&stub)?;
     let ucode = microcode_files(s.microcode.as_deref().unwrap_or("auto"));
 
     let initrd_mode = s.initrd.clone().unwrap_or("builtin".into());
@@ -426,7 +456,9 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
     }
     if s.keep_backup == Some(true) && output.exists() {
         let bak = output.with_extension("efi.bak");
-        std::fs::copy(&output, &bak).map_err(|e| format!("backup {}: {e}", bak.display()))?;
+        let mut src = std::fs::File::open(&output).map_err(|e| format!("backup {}: {e}", output.display()))?;
+        ukigen_core::util::write_atomic(&bak, |w| std::io::copy(&mut src, w).map(|_| ()), true)
+            .map_err(|e| format!("backup {}: {e}", bak.display()))?;
     }
     let cmdline = match s.cmdline.as_deref() {
         Some(c) => match c.strip_prefix('@') {
@@ -486,52 +518,96 @@ pub fn hook_targets(stdin: &str) -> Option<Vec<String>> {
     Some(kvers)
 }
 
-pub fn remove(o: &RunOpts, stdin_targets: &str) -> Result<(), String> {
-    let fc = load_config(&o.config, o.config_explicit)?;
-    let esp = detect_esp(fc.defaults.esp.as_deref())?;
-    for line in stdin_targets.lines() {
+const PENDING_REMOVE: &str = "/run/ukigen/pending-remove";
+
+/// Outputs belonging to the kernels named in pacman/kernel-install targets.
+fn outputs_for_targets(o: &RunOpts, fc: &FileConfig, esp: Result<&PathBuf, &String>, targets: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for line in targets.lines() {
         let l = line.trim().trim_start_matches('/');
-        let Some(kver) = l
-            .strip_prefix("usr/lib/modules/")
-            .and_then(|r| r.strip_suffix("/vmlinuz"))
-        else {
+        let Some(kver) = l.strip_prefix("usr/lib/modules/").and_then(|r| r.strip_suffix("/vmlinuz")) else { continue };
+        if !valid_component(kver) {
+            eprintln!("ukigen: ignoring unsafe target {line:?}");
             continue;
-        };
-        let pkgbase = std::fs::read_to_string(o.modules_root.join(kver).join("pkgbase"))
-            .map(|s| s.trim().to_string())
-            .unwrap_or(kver.to_string());
-        let s = fc
-            .defaults
-            .merge(fc.kernel.get(&pkgbase).unwrap_or(&Settings::default()));
-        let os_release = s.os_release.clone().unwrap_or("/etc/os-release".into());
-        let dir = esp.join(s.output_dir.clone().unwrap_or("EFI/Linux".into()));
-        let mut suffixes = vec![String::new()];
-        suffixes.extend(
-            fc.preset
-                .iter()
-                .map(|(n, p)| p.suffix.clone().unwrap_or(format!("-{n}"))),
-        );
-        for suffix in suffixes {
-            let name = s
-                .name
-                .clone()
-                .unwrap_or("{os_id}-{pkgbase}{suffix}.efi".into())
-                .replace("{os_id}", &os_id(Path::new(&os_release)))
-                .replace("{pkgbase}", &pkgbase)
-                .replace("{kver}", kver)
-                .replace("{suffix}", &suffix);
-            let p = dir.join(name);
-            if p.exists() {
-                if o.dry_run {
-                    println!("would remove {}", p.display());
-                } else {
-                    std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                    println!("removed {}", p.display());
-                }
+        }
+        let k = Kernel { kver: kver.into(), pkgbase: read_pkgbase(&o.modules_root.join(kver), kver), vmlinuz: PathBuf::new() };
+        for j in jobs_for(fc, &k) {
+            match output_path(&j, esp) {
+                Ok(p) => out.push(p),
+                Err(e) => eprintln!("ukigen: {}: {e}", k.kver),
             }
         }
     }
+    out
+}
+
+/// Delete `candidates` unless an installed kernel still builds to the same path
+/// (e.g. the default name has no {kver}, so an upgrade reuses it).
+fn delete_unclaimed(o: &RunOpts, fc: &FileConfig, esp: Result<&PathBuf, &String>, candidates: &[PathBuf]) -> Result<(), String> {
+    let claimed: std::collections::HashSet<PathBuf> = discover_kernels(&o.modules_root)
+        .iter()
+        .flat_map(|k| jobs_for(fc, k))
+        .filter_map(|j| output_path(&j, esp).ok())
+        .collect();
+    for p in candidates {
+        if claimed.contains(p) || !p.exists() {
+            continue;
+        }
+        if o.dry_run {
+            println!("would remove {}", p.display());
+            continue;
+        }
+        std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        println!("removed {}", p.display());
+    }
     Ok(())
+}
+
+/// `remove`:          PreTransaction, only records what the removed kernels built.
+/// `remove --finish`: PostTransaction, deletes recorded images nobody builds any more.
+/// `remove --now`:    both at once (kernel-install).
+pub fn remove(o: &RunOpts, stdin_targets: &str, phase: &str) -> Result<(), String> {
+    let fc = load_config(&o.config, o.config_explicit)?;
+    let esp = detect_esp(fc.defaults.esp.as_deref());
+    match phase {
+        "record" => {
+            let outs = outputs_for_targets(o, &fc, esp.as_ref(), stdin_targets);
+            if o.dry_run {
+                outs.iter().for_each(|p| println!("would schedule removal of {}", p.display()));
+                return Ok(());
+            }
+            use std::io::Write;
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create("/run/ukigen");
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(PENDING_REMOVE)
+                .map_err(|e| format!("{PENDING_REMOVE}: {e}"))?;
+            for p in outs {
+                writeln!(f, "{}", p.display()).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        "finish" => {
+            let list = match std::fs::read_to_string(PENDING_REMOVE) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(format!("{PENDING_REMOVE}: {e}")),
+            };
+            let candidates: Vec<PathBuf> = list.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+            delete_unclaimed(o, &fc, esp.as_ref(), &candidates)?;
+            if !o.dry_run {
+                let _ = std::fs::remove_file(PENDING_REMOVE);
+            }
+            Ok(())
+        }
+        _ => {
+            let outs = outputs_for_targets(o, &fc, esp.as_ref(), stdin_targets);
+            delete_unclaimed(o, &fc, esp.as_ref(), &outs)
+        }
+    }
 }
 
 #[cfg(test)]

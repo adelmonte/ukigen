@@ -7,10 +7,10 @@ arch=('x86_64' 'aarch64')
 license=('LGPL-2.1-or-later')
 depends=('gcc-libs' 'glibc' 'xz')
 makedepends=('rustup')  # needs the $CARCH-unknown-linux-musl target
-optdepends=('systemd-ukify: provides the sd-stub (or any package shipping linux*.efi.stub)'
+optdepends=('systemd: provides the sd-stub linux*.efi.stub (or put a stub in /usr/lib/ukigen/)'
             'sbsigntools: Secure Boot signing')
 provides=('ukify' 'eukify' 'booster')
-conflicts=('eukify' 'booster')
+conflicts=('eukify' 'booster' 'systemd-ukify')
 backup=('etc/ukigen.toml')
 source=()
 
@@ -35,5 +35,6 @@ package() {
   install -Dm644 packaging/ukigen.toml "$pkgdir/etc/ukigen.toml"
   install -Dm644 packaging/pacman/90-ukigen-install.hook "$pkgdir/usr/share/libalpm/hooks/90-ukigen-install.hook"
   install -Dm644 packaging/pacman/60-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/60-ukigen-remove.hook"
+  install -Dm644 packaging/pacman/95-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/95-ukigen-remove.hook"
   install -Dm755 packaging/kernel-install/60-ukigen.install "$pkgdir/usr/lib/kernel/install.d/60-ukigen.install"
 }

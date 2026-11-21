@@ -18,8 +18,7 @@ fn parse_version_string(t: &[u8]) -> Option<String> {
     if m == 0 {
         return None;
     }
-    let rest = rest[m..].strip_prefix(b") #")?;
-    let _ = rest;
+    rest[m..].strip_prefix(b") #")?;
     Some(String::from_utf8_lossy(&t[..n]).into_owned())
 }
 
@@ -27,7 +26,10 @@ pub fn scrape_x86(d: &[u8]) -> Result<String, String> {
     if d.get(0x202..0x206) != Some(b"HdrS") {
         return Err("Real-Mode Kernel Header magic not found".into());
     }
-    let off = u16::from_le_bytes([d[0x20e], d[0x20f]]) as usize;
+    let off = match d.get(0x20e..0x210) {
+        Some(b) => u16::from_le_bytes([b[0], b[1]]) as usize,
+        None => return Err("Real-Mode Kernel Header truncated".into()),
+    };
     let start = 0x200 + off;
     let text = d.get(start..(start + 128).min(d.len())).unwrap_or(b"");
     let text = text.split(|&b| b == 0).next().unwrap_or(b"");

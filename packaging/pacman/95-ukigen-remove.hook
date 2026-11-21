@@ -1,0 +1,11 @@
+# Phase 2 (after the new images are built): delete recorded UKIs that no installed
+# kernel builds any more.
+[Trigger]
+Type = Path
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Removing stale unified kernel images (ukigen)...
+When = PostTransaction
+Exec = /usr/bin/ukigen remove --finish
