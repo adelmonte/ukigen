@@ -54,7 +54,7 @@ Speed on the same inputs:
 | `network.ssh_*` (remote unlock over SSH) | ✅ | 🚧 |
 | LUKS token `systemd-tpm2` (PCR policy, PIN incl. systemd 257+ Argon2id PIN, persisted or created SRK) | — | ✅ QEMU + swtpm with real systemd-cryptenroll tokens |
 | `systemd-tpm2` signed PCR policies (`tpm2_pubkey`) and pcrlock | — | 🚧 falls back to passphrase (booster lacks these too) |
-| LUKS token `systemd-fido2`, `enable_fido2` | ✅ | 🚧 falls back to passphrase |
+| LUKS token `systemd-fido2`, `enable_fido2` (PIN, touch, PIN protocols 1 and 2) | ✅ | ✅ pure-Rust CTAP2; QEMU-tested against a software authenticator (no hardware key in CI) |
 | LUKS token `clevis` (tang, tpm2, sss; LUKS2 tokens and LUKS1 luksmeta) | — | ✅ QEMU-tested with real `clevis luks bind` and a real tang server |
 | `serialize_tokens`, `token_timeout`, `pin_delay`, `rd.luks.options=token-timeout=` | ✅ | ✅ concurrent and serialized modes like booster |
 | `enable_plymouth` | ✅ | 🚧 |

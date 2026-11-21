@@ -127,6 +127,39 @@ clevis_bind() { # img pin config
 TANGCFG='{"url":"http://10.0.2.2:8889","adv":"adv.jws"}'
 NETYAML='compression: zstd\nnetwork:\n  dhcp: true\n'
 
+# FIDO2: a test-only software authenticator (softfido) runs inside the guest on uhid;
+# /init is a wrapper that starts it, then execs ukigen-init. The token is written in
+# systemd-fido2's JSON format with the secret softfido will derive.
+FIDOBIN=$REPO/target/x86_64-unknown-linux-musl/release
+fido_image() { # name
+    image "$1" 'compression: zstd\nmodules: uhid\n'
+    "$UKIGEN" booster build --force --universal --init-binary "$FIDOBIN/fidowrap" --config "$1.yaml" --kernel-version "$KVER" --modules-dir "$MODS" "$1.img" > /dev/null
+    rm -rf stage; mkdir -p stage/usr/bin; cp "$INIT" stage/usr/bin/ukigen-init; cp "$FIDOBIN/softfido" stage/usr/bin/softfido
+    # archives in an initramfs start on 4-byte boundaries; zero padding is skipped
+    local sz; sz=$(stat -c %s "$1.img"); head -c $(( (4 - sz % 4) % 4 )) /dev/zero >> "$1.img"
+    python3 -I - "$W/stage" >> "$1.img" <<'PYEOF'
+import os, sys
+root = sys.argv[1]; out = sys.stdout.buffer; ino = 100
+def ent(name, mode, data=b""):
+    global ino; ino += 1
+    n = name.encode() + b"\0"
+    h = b"070701" + b"".join(b"%08X" % v for v in (ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(n), 0))
+    out.write(h + n + b"\0" * ((4 - (110 + len(n)) % 4) % 4) + data + b"\0" * ((4 - len(data) % 4) % 4))
+for f in ("usr/bin/ukigen-init", "usr/bin/softfido"):
+    ent(f, 0o100755, open(os.path.join(root, f), "rb").read())
+ent("TRAILER!!!", 0)
+PYEOF
+}
+fido_enroll() { # img pin-required(true|false)
+    local salt; salt=$(head -c 32 /dev/urandom | base64 -w0)
+    read -r cred secret < <("$FIDOBIN/softfido" enroll "$salt")
+    printf '%s' "$secret" > fidopass
+    cryptsetup luksAddKey --batch-mode --key-file pass "$1" fidopass > /dev/null
+    local slot; slot=$(cryptsetup luksDump "$1" | awk '/^  [0-9]+: luks2/{s=$1} END{print s}' | tr -d :)
+    printf '{"type":"systemd-fido2","keyslots":["%s"],"fido2-credential":"%s","fido2-salt":"%s","fido2-rp":"io.systemd.cryptsetup","fido2-clientPin-required":%s,"fido2-up-required":true,"fido2-uv-required":false}' \
+        "$slot" "$cred" "$salt" "$2" | cryptsetup token import "$1" > /dev/null
+}
+
 TPMQEMU="-chardev socket,id=chrtpm,path=$W/qctrl.sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0"
 
 run() {
@@ -238,6 +271,18 @@ run() {
         QEXTRA="$TPMQEMU -nic user,model=e1000" bootpass clevis-sss cnet.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" cs.img
         grep -aq "unlocked via clevis" clevis-sss.log || { echo "FAIL clevis-sss: not unlocked by clevis"; fail=1; }
         [ -f swtpm.pid ] && kill "$(cat swtpm.pid)" 2>/dev/null; true ;;
+    fido2)
+        mkluks lf --type luks2 --pbkdf pbkdf2 --iter-time 100
+        fido_enroll lf.img false
+        fido_image fido
+        bootpass fido2 fido.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" lf.img
+        grep -aq "unlocked via FIDO2" fido2.log || { echo "FAIL fido2: not unlocked by FIDO2"; fail=1; } ;;
+    fido2-pin)
+        mkluks lfp --type luks2 --pbkdf pbkdf2 --iter-time 100
+        fido_enroll lfp.img true
+        fido_image fido
+        bootpass fido2-pin fido.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" lfp.img 0000 1234
+        grep -aq "unlocked via FIDO2" fido2-pin.log || { echo "FAIL fido2-pin: not unlocked by FIDO2"; fail=1; } ;;
     *) echo "unknown scenario $1"; fail=1 ;;
     esac
 }
@@ -245,7 +290,7 @@ run() {
 # always rebuild the base image so every scenario boots the current ukigen-init
 image plain 'compression: zstd\n'
 [ $# -eq 0 ] && set -- ext4-uuid ext4-label ext4-path gpt-partuuid gpt-partlabel gpt-partnroff sata-byid nvme initarg timeout \
-    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static tpm2 tpm2-pin clevis-tang clevis-tang-luks1 clevis-tpm2 clevis-sss
+    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static tpm2 tpm2-pin clevis-tang clevis-tang-luks1 clevis-tpm2 clevis-sss fido2 fido2-pin
 for s in "$@"; do run "$s"; done
 [ -f tang.pid ] && kill "$(cat tang.pid)" 2>/dev/null && rm -f tang.pid
 exit $fail

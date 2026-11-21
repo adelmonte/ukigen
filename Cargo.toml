@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pe", "crates/core", "crates/initrd", "crates/luks", "bins/ukigen", "bins/ukigen-init", "tests/qemu/testroot"]
+members = ["crates/pe", "crates/core", "crates/initrd", "crates/luks", "crates/ctap", "bins/ukigen", "bins/ukigen-init", "tests/qemu/testroot"]
 
 [workspace.package]
 version = "0.1.0"

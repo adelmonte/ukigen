@@ -537,15 +537,15 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         conf.enable_fido2 = true;
     }
     if conf.enable_fido2 {
+        // booster's init needs its libfido2 plugin; ukigen-init speaks CTAP2 itself
         let plugin = crate::image::join(&dir(&conf.init_binary), "fido2plugin.so");
-        let content = std::fs::read(&plugin).map_err(|e| {
-            Error::msg(format!(
-                "fido2 plugin {plugin}: open {plugin}: {}",
-                strerror(&e)
-            ))
-        })?;
-        img.append_content("/usr/lib/booster/fido2plugin.so", 0o755, &content)
-            .map_err(|e| Error::msg(format!("fido2 plugin: {e}")))?;
+        match std::fs::read(&plugin) {
+            Ok(content) => img
+                .append_content("/usr/lib/booster/fido2plugin.so", 0o755, &content)
+                .map_err(|e| Error::msg(format!("fido2 plugin: {e}")))?,
+            Err(_) if !conf.init_binary.ends_with("/booster/init") => debug(&format!("{plugin} not found; not needed by this init")),
+            Err(e) => return Err(Error::msg(format!("fido2 plugin {plugin}: open {plugin}: {}", strerror(&e)))),
+        }
     }
     img.append_extra_files(&conf.extra_files)?;
 

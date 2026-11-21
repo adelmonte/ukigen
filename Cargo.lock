@@ -317,6 +317,7 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
+ "hkdf",
  "rand_core",
  "sec1",
  "subtle",
@@ -413,6 +414,15 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
 
 [[package]]
 name = "hmac"
@@ -940,6 +950,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ukigen-ctap"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "hmac",
+ "p256",
+ "rand_core",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "ukigen-init"
 version = "0.1.0"
 dependencies = [
@@ -956,6 +979,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha1",
  "sha2",
+ "ukigen-ctap",
  "ukigen-luks",
  "zeroize",
 ]
@@ -1003,6 +1027,8 @@ name = "ukigen-testroot"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "p256",
+ "ukigen-ctap",
 ]
 
 [[package]]
