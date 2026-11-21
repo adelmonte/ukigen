@@ -20,6 +20,8 @@ mod sync;
 mod sys;
 mod uevent;
 mod util;
+mod vconsole;
+mod zfs;
 
 use std::io::{Seek, Write};
 use std::os::fd::AsRawFd;
@@ -372,13 +374,20 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
 
     let mut force: Vec<String> = s.config.modulesforceload.clone();
     force.extend(extra_force);
-    let _force_wg = modules::load(&force);
+    let force_wg = modules::load(&force);
+    if let Some(vc) = &s.config.virtualconsole {
+        force_wg.wait(); // keyboard/console drivers first
+        vconsole::configure(vc);
+    }
 
     for by in ["id", "partuuid", "path", "uuid"] {
         std::fs::create_dir_all(format!("/dev/disk/by-{by}")).map_err(|e| e.to_string())?;
     }
     std::thread::spawn(scan_sys_modaliases);
     sync::go(scan_sys_block);
+    if s.config.enablezfs {
+        zfs::mount_root()?;
+    }
 
     let timeout = s.config.mounttimeout;
     if timeout != 0 {
