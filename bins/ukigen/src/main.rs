@@ -10,6 +10,7 @@ fn main() {
     let rest: Vec<String> = args.collect();
     let code = match prog.as_str() {
         "ukify" | "eukify" => ukify::main(&prog, &rest),
+        "booster" => ukigen_initrd::booster_cli::main(&rest),
         _ => ukigen_main(&rest),
     };
     exit(code);
@@ -18,6 +19,7 @@ fn main() {
 fn ukigen_main(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("ukify") | Some("eukify") => ukify::main("ukify", &args[1..]),
+        Some("booster") => ukigen_initrd::booster_cli::main(&args[1..]),
         Some("build") | Some("inspect") | Some("genkey") => ukify::main("ukigen", args),
         Some("--version") | Some("-V") => {
             println!("{}", ukify::VERSION);
@@ -29,8 +31,9 @@ fn ukigen_main(args: &[String]) -> i32 {
                  commands:\n  \
                  build ...     build a UKI (ukify-compatible flags)\n  \
                  inspect FILE  show UKI sections\n  \
-                 ukify ...     full ukify/eukify command line\n\n\
-                 Symlink as `ukify` or `eukify` for drop-in use."
+                 ukify ...     full ukify/eukify command line\n  \
+                 booster ...   full booster command line (build, ls, cat, unpack)\n\n\
+                 Symlink as `ukify`, `eukify` or `booster` for drop-in use."
             );
             2
         }

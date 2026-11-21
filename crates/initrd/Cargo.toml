@@ -1,0 +1,15 @@
+[package]
+name = "ukigen-initrd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+memmap2.workspace = true
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+zstd = { version = "0.13", features = ["zstdmt"] }
+lz4_flex = { version = "0.11", default-features = false, features = ["frame", "std"] }
+xz2 = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"

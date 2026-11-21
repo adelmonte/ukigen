@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 ukigen-core.workspace = true
+ukigen-initrd.workspace = true

@@ -5,7 +5,7 @@
 # usage: ukify-golden.sh UKIFY_PY PYTHON KERNEL UCODE WORKDIR
 set -u
 UKIFY_PY=$1 PY=$2 K=$3 UCODE=$4 W=$5
-BIN=${UKIGEN:-$(dirname "$0")/../../target/release/ukigen}
+BIN=${UKIGEN:-$(cd "$(dirname "$0")/../.." && pwd)/target/release/ukigen}
 mkdir -p "$W" && cd "$W" || exit 1
 ln -sf "$(realpath "$BIN")" eukify
 head -c 3000001 /dev/urandom > i1.img
