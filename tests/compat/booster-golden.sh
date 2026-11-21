@@ -19,6 +19,8 @@ cfg xz 'compression: xz\n'
 cfg lz4 'compression: lz4\n'
 cfg bad 'mount_timeout: 10\n'
 cfg dhcpip 'network:\n  dhcp: true\n  ip: 1.2.3.4\n'
+# keep images needed by the ls/cat checks below, drop the rest (they are big)
+cleanup() { case $1 in plain|zstd|xz|lz4|gzip) ;; *) rm -f "ref-$1.img" "our-$1.img";; esac; }
 build() { # name config [extra flags]
     local n=$1 c=$2; shift 2
     "$REAL" build --force --init-binary "$INIT" --config "$c.yaml" --kernel-version "$KVER" --modules-dir "$MODS" "$@" "ref-$n.img" > "ref-$n.log" 2>&1; local r1=$?
@@ -29,11 +31,12 @@ build() { # name config [extra flags]
             && echo "ok   $n (same error)" || { echo "FAIL $n: error text differs"; cat "ref-$n.log" "our-$n.log"; fail=1; }
         return
     fi
-    if cmp -s "ref-$n.img" "our-$n.img"; then echo "ok   $n (byte-identical)"; return; fi
+    if cmp -s "ref-$n.img" "our-$n.img"; then echo "ok   $n (byte-identical)"; cleanup "$n"; return; fi
     # compressed: compare the decompressed cpio streams
     dec() { case $(head -c4 "$1" | od -An -tx1 | tr -d ' ') in
         28b52ffd) zstd -dc "$1";; 1f8b*) gzip -dc "$1";; fd377a58) xz -dc "$1";; 02214c18) lz4 -dc "$1";; *) cat "$1";; esac; }
     if cmp -s <(dec "ref-$n.img") <(dec "our-$n.img"); then echo "ok   $n (identical after decompression)"; else echo "FAIL $n: content differs"; fail=1; fi
+    cleanup "$n"
 }
 build plain plain
 build universal plain --universal

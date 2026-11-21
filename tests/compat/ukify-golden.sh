@@ -4,7 +4,7 @@
 #
 # usage: ukify-golden.sh UKIFY_PY PYTHON KERNEL UCODE WORKDIR
 set -u
-UKIFY_PY=$1 PY=$2 K=$3 UCODE=$4 W=$5
+UKIFY_PY=$(realpath "$1") PY=$(realpath -s "$2") K=$(realpath "$3") UCODE=$(realpath "$4") W=$5
 BIN=${UKIGEN:-$(cd "$(dirname "$0")/../.." && pwd)/target/release/ukigen}
 mkdir -p "$W" && cd "$W" || exit 1
 ln -sf "$(realpath "$BIN")" eukify
