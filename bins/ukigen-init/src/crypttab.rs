@@ -109,6 +109,6 @@ mod tests {
         assert_eq!((m[0].tries, m[0].key_slot), (3, 1));
         assert_eq!(m[0].options, ["allow_discards"]);
         assert_eq!(m[0].keyfile, "/k.bin");
-        assert!(super::parse("x /dev/sda tries=abc\n").is_err());
+        assert!(super::parse("x /dev/sda none tries=abc\n").is_err());
     }
 }
