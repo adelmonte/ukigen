@@ -1,0 +1,10 @@
+[Trigger]
+Type = Path
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Removing unified kernel images (ukigen)...
+When = PreTransaction
+Exec = /usr/bin/ukigen remove
+NeedsTargets

@@ -1,0 +1,14 @@
+#!/bin/sh
+# kernel-install plugin: build/remove the UKI for KERNEL_VERSION with ukigen.
+# kernel-install calls: add KERNEL_VERSION ENTRY_DIR KERNEL_IMAGE [INITRD...] | remove KERNEL_VERSION ENTRY_DIR
+set -e
+COMMAND="$1"
+KERNEL_VERSION="$2"
+case "$COMMAND" in
+    add)
+        exec /usr/bin/ukigen run --kernel "$KERNEL_VERSION"
+        ;;
+    remove)
+        echo "usr/lib/modules/$KERNEL_VERSION/vmlinuz" | exec /usr/bin/ukigen remove
+        ;;
+esac

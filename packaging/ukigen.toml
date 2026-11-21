@@ -1,0 +1,21 @@
+# /etc/ukigen.toml: settings for the one-shot `ukigen` run (pacman hook / kernel-install).
+# Every key is optional. [kernel.<pkgbase>] and [preset.<name>] override [defaults].
+
+[defaults]
+# esp = "auto"                 # or "/efi", "/boot", ...
+# output_dir = "EFI/Linux"     # systemd-boot finds UKIs here automatically
+# name = "{os_id}-{pkgbase}{suffix}.efi"
+# cmdline = "@/etc/kernel/cmdline"   # text or @file; default: /etc/kernel/cmdline, then /proc/cmdline
+# splash = "/usr/share/systemd/bootctl/splash-arch.bmp"
+# microcode = "auto"           # auto (match this CPU) | all | none
+# initrd = "builtin"           # builtin = generate in memory from /etc/booster.yaml
+#                              # or a file, e.g. "/boot/booster-{pkgbase}.img"
+# booster_config = "/etc/booster.yaml"
+# keep_backup = false
+
+# Extra universal image per kernel, e.g. arch-linux-fallback.efi
+# [preset.fallback]
+# universal = true
+
+# [kernel.linux-lts]
+# cmdline = "root=LABEL=root rw quiet"

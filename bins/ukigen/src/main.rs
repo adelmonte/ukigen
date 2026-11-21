@@ -1,7 +1,31 @@
-use std::path::Path;
+mod run;
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 
 use ukigen_core::ukify;
+
+const USAGE: &str = "usage: ukigen [command] [options]
+
+commands:
+  (none) | run       build initramfs + UKI for every installed kernel (see /etc/ukigen.toml)
+  list               show installed kernels and where their UKIs go
+  hook               pacman hook entry point (reads targets on stdin)
+  remove             delete UKIs for removed kernels (reads targets on stdin)
+  build ...          build one UKI (ukify-compatible flags)
+  inspect FILE       show UKI sections
+  ukify ...          full ukify/eukify command line
+  booster ...        full booster command line (build, ls, cat, unpack)
+
+run/list/hook/remove options:
+  -k, --kernel NAME  only this pkgbase or kernel version (repeatable)
+  -n, --dry-run      show what would be done
+  -v, --verbose      more output
+  -c, --config FILE  config file (default /etc/ukigen.toml)
+
+Symlink the binary as `ukify`, `eukify` or `booster` for drop-in use.
+";
 
 fn main() {
     let mut args = std::env::args();
@@ -16,26 +40,84 @@ fn main() {
     exit(code);
 }
 
-fn ukigen_main(args: &[String]) -> i32 {
-    match args.first().map(String::as_str) {
-        Some("ukify") | Some("eukify") => ukify::main("ukify", &args[1..]),
-        Some("booster") => ukigen_initrd::booster_cli::main(&args[1..]),
-        Some("build") | Some("inspect") | Some("genkey") => ukify::main("ukigen", args),
-        Some("--version") | Some("-V") => {
-            println!("{}", ukify::VERSION);
-            0
+fn parse_run_opts(args: &[String]) -> Result<run::RunOpts, String> {
+    let mut o = run::RunOpts {
+        config: PathBuf::from(run::CONFIG_PATH),
+        config_explicit: false,
+        kernels: vec![],
+        dry_run: false,
+        verbose: false,
+        modules_root: PathBuf::from(std::env::var("UKIGEN_MODULES_ROOT").unwrap_or("/usr/lib/modules".into())),
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        let mut val = || inline.clone().or_else(|| it.next().cloned()).ok_or(format!("{name} needs a value"));
+        match name {
+            "-k" | "--kernel" => o.kernels.push(val()?),
+            "-c" | "--config" => {
+                o.config = PathBuf::from(val()?);
+                o.config_explicit = true;
+            }
+            "-n" | "--dry-run" => o.dry_run = true,
+            "-v" | "--verbose" => o.verbose = true,
+            _ => return Err(format!("unknown option {a}\n\n{USAGE}")),
         }
-        _ => {
-            eprintln!(
-                "usage: ukigen <command> [args]\n\n\
-                 commands:\n  \
-                 build ...     build a UKI (ukify-compatible flags)\n  \
-                 inspect FILE  show UKI sections\n  \
-                 ukify ...     full ukify/eukify command line\n  \
-                 booster ...   full booster command line (build, ls, cat, unpack)\n\n\
-                 Symlink as `ukify`, `eukify` or `booster` for drop-in use."
-            );
-            2
+    }
+    ukigen_initrd::log::set_verbose(false);
+    Ok(o)
+}
+
+fn read_stdin() -> String {
+    let mut s = String::new();
+    let _ = std::io::stdin().read_to_string(&mut s);
+    s
+}
+
+fn ukigen_main(args: &[String]) -> i32 {
+    let cmd = args.first().map(String::as_str).unwrap_or("run");
+    let (cmd, rest) = if cmd.starts_with('-') && !matches!(cmd, "-h" | "--help" | "-V" | "--version") {
+        ("run", args)
+    } else {
+        (cmd, args.get(1..).unwrap_or(&[]))
+    };
+    let result: Result<(), String> = match cmd {
+        "ukify" | "eukify" => return ukify::main("ukify", rest),
+        "booster" => return ukigen_initrd::booster_cli::main(rest),
+        "build" | "inspect" | "genkey" => return ukify::main("ukigen", args),
+        "--version" | "-V" | "version" => {
+            println!("{}", ukify::VERSION);
+            return 0;
+        }
+        "-h" | "--help" | "help" => {
+            print!("{USAGE}");
+            return 0;
+        }
+        "run" => parse_run_opts(rest).and_then(|o| run::run(&o)),
+        "hook" => parse_run_opts(rest).and_then(|mut o| {
+            if let Some(k) = run::hook_targets(&read_stdin()) {
+                if k.is_empty() {
+                    return Ok(());
+                }
+                o.kernels = k;
+            }
+            run::run(&o)
+        }),
+        "remove" => parse_run_opts(rest).and_then(|o| run::remove(&o, &read_stdin())),
+        "list" => parse_run_opts(rest).and_then(|mut o| {
+            o.dry_run = true;
+            run::run(&o)
+        }),
+        other => Err(format!("unknown command {other}\n\n{USAGE}")),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("ukigen: {e}");
+            1
         }
     }
 }

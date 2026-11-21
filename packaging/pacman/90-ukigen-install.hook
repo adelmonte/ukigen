@@ -1,0 +1,18 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/modules/*/extramodules/*
+Target = usr/lib/firmware/*
+Target = boot/*-ucode.img
+Target = usr/lib/systemd/boot/efi/linux*.efi.stub
+Target = usr/lib/booster/init
+Target = usr/lib/ukigen/*
+Target = usr/bin/ukigen
+
+[Action]
+Description = Building unified kernel images (ukigen)...
+When = PostTransaction
+Exec = /usr/bin/ukigen hook
+NeedsTargets

@@ -503,6 +503,10 @@ pub struct Config {
     pub json: String,
     pub all: bool,
     pub quiet: bool,
+    /// In-memory initrd appended after `initrd` files (native ukigen flow).
+    pub initrd_mem: Option<Vec<u8>>,
+    /// Write the output durably (fsync), used when writing to the ESP.
+    pub durable: bool,
 }
 
 pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
@@ -915,7 +919,17 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
 
     let stub_path = c.stub.clone().expect("stub");
     let stub = load(&stub_path)?;
-    let initrd = join_initrds(&c.initrd)?;
+    let initrd = match (join_initrds(&c.initrd)?, c.initrd_mem.take()) {
+        (None, None) => None,
+        (Some(b), None) => Some(b),
+        (None, Some(m)) => Some(Blob::Vec(m)),
+        (Some(b), Some(m)) => {
+            let mut v = b.bytes().to_vec();
+            v.resize(ukigen_pe::round_up(v.len(), 4), 0);
+            v.extend_from_slice(&m);
+            Some(Blob::Vec(v))
+        }
+    };
 
     let hwids = match c.hwids.as_deref() {
         Some("") => None,
@@ -1047,7 +1061,7 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
     let unsigned_out = if sign_args { tmpdir.path().join("uki") } else { output.clone() };
     let new: Vec<NewSection> = secs.iter().map(|s| NewSection::new(s.name.clone(), Data::Borrowed(s.blob.bytes()))).collect();
     let image = ukigen_pe::add_sections(stub.bytes(), new, false).map_err(|e| fail(e.to_string()))?;
-    util::write_atomic(&unsigned_out, |w| image.write_to(w), false)?;
+    util::write_atomic(&unsigned_out, |w| image.write_to(w), c.durable && !sign_args)?;
     drop(image);
 
     if sign_args {
