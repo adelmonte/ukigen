@@ -168,6 +168,10 @@ impl<R: Read> Read for Lz4LegacyReader<R> {
             if sz == LZ4_LEGACY_MAGIC {
                 continue;
             }
+            // a compressed block can never exceed the bound for an 8 MiB input
+            if sz as usize > lz4_flex::block::get_maximum_output_size(LZ4_LEGACY_BLOCK) {
+                return Err(io::Error::other("lz4 legacy block too large"));
+            }
             let mut c = vec![0u8; sz as usize];
             self.r.read_exact(&mut c)?;
             self.out =
@@ -192,7 +196,7 @@ pub fn open_image(path: &std::path::Path) -> io::Result<Box<dyn Read>> {
         n
     };
     let m = &magic[..n];
-    Ok(if m.starts_with(b"070701") {
+    Ok(if m.starts_with(b"070701") || m.starts_with(b"070702") {
         Box::new(f)
     } else if m.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         Box::new(zstd::stream::read::Decoder::with_buffer(f)?)
@@ -234,7 +238,7 @@ mod tests {
             let mut r = crate::cpio::Reader::new(open_image(&p).unwrap());
             let h = r.next_header().unwrap().unwrap();
             assert_eq!(h.name, "f", "{kind}");
-            assert_eq!(r.read_data().unwrap(), data, "{kind}");
+            assert_eq!(r.read_data_limited(u64::MAX).unwrap(), data, "{kind}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -250,17 +250,8 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
                     strerror(&e)
                 ))
             })?;
-            if !ak.lines().any(|l| {
-                let l = l.trim();
-                !l.is_empty()
-                    && !l.starts_with('#')
-                    && (l.contains("ssh-") || l.contains("ecdsa-") || l.contains("sk-"))
-            }) {
-                return Err(Error::msg(format!(
-                    "network.ssh_authorized_keys: {} contains no SSH public keys",
-                    n.ssh_authorized_keys
-                )));
-            }
+            validate_authorized_keys(&ak)
+                .map_err(|e| Error::msg(format!("network.ssh_authorized_keys: {} {e}", n.ssh_authorized_keys)))?;
             c.ssh_authorized_keys = ak;
             c.ssh_listen = n.ssh_listen.clone();
         }
@@ -334,6 +325,65 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
     Ok(c)
 }
 
+const SSH_KEY_TYPES: &[&str] = &[
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ssh-dss",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+];
+
+fn b64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Every non-comment line must be a well-formed public key (like gossh.ParseAuthorizedKey,
+/// which booster uses): a known type, then base64 whose embedded type string matches.
+pub fn validate_authorized_keys(text: &str) -> Result<(), String> {
+    let mut n = 0;
+    for (lineno, line) in text.lines().enumerate() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = l.split_whitespace().collect();
+        let Some(ti) = fields.iter().position(|f| SSH_KEY_TYPES.contains(f)) else {
+            return Err(format!("line {}: no parseable SSH public key found", lineno + 1));
+        };
+        let blob = fields.get(ti + 1).and_then(|b| b64(b)).ok_or_else(|| format!("line {}: invalid key data", lineno + 1))?;
+        let len = blob.get(..4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize).unwrap_or(usize::MAX);
+        if blob.get(4..4usize.saturating_add(len)) != Some(fields[ti].as_bytes()) {
+            return Err(format!("line {}: key data does not match key type {}", lineno + 1, fields[ti]));
+        }
+        n += 1;
+    }
+    if n == 0 {
+        return Err("contains no SSH public keys".into());
+    }
+    Ok(())
+}
+
 fn find_fw_file(fw: &str) -> Result<Option<String>, Error> {
     for ext in ["", ".xz", ".zst"] {
         let p = format!("{FIRMWARE_DIR}{fw}{ext}");
@@ -384,7 +434,8 @@ fn add_modules_to_image<W: Write>(k: &Kmod, img: &mut Image<W>) -> Result<(), Er
 
     // Decompress loadable modules in parallel; write in sorted order.
     let n = loadable.len();
-    let results: Vec<std::sync::Mutex<Option<Result<(Vec<u8>, Vec<String>), Error>>>> =
+    type Slot = std::sync::Mutex<Option<Result<(Vec<u8>, Vec<String>), Error>>>;
+    let results: Vec<Slot> =
         (0..n).map(|_| std::sync::Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
@@ -723,10 +774,12 @@ pub fn generate_to_file(conf: &mut GenConfig) -> Result<(), Error> {
     let f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o644)
+        .mode(0o600)
         .open(&tmp)
         .map_err(|e| Error::msg(format!("open {}: {}", tmp.display(), strerror(&e))))?;
-    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+    // 0600 like mkinitcpio/dracut: images can carry LUKS keyfiles and SSH host keys
+    // (booster itself writes 0644).
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     let res = (|| {
         let w = std::io::BufWriter::with_capacity(1 << 20, f);
         let w = generate(conf, w)?;
@@ -743,4 +796,19 @@ pub fn generate_to_file(conf: &mut GenConfig) -> Result<(), Error> {
         let _ = std::fs::remove_file(&tmp);
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_authorized_keys;
+
+    #[test]
+    fn authorized_keys() {
+        let good = "# me\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGXk3j3sK1nM5n5wQ8a5Gkq3l3tq2m6l0u4WzQ1x2Y3z me@host\n";
+        assert!(validate_authorized_keys(good).is_ok());
+        assert!(validate_authorized_keys("from=\"10.0.0.1\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGXk3j3sK1nM5n5wQ8a5Gkq3l3tq2m6l0u4WzQ1x2Y3z\n").is_ok());
+        assert!(validate_authorized_keys("ssh-ed25519 notbase64!!\n").is_err());
+        assert!(validate_authorized_keys("ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAIGXk\n").is_err()); // type mismatch
+        assert!(validate_authorized_keys("# nothing\n").is_err());
+    }
 }

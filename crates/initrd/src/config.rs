@@ -8,16 +8,16 @@ use crate::Error;
 fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum B {
-        B(bool),
-        S(String),
+    enum Lenient {
+        Bool(bool),
+        Str(String),
         #[allow(dead_code)]
         N(Option<()>),
     }
-    match B::deserialize(d)? {
-        B::B(b) => Ok(b),
-        B::N(_) => Ok(false),
-        B::S(s) => match s.to_ascii_lowercase().as_str() {
+    match Lenient::deserialize(d)? {
+        Lenient::Bool(b) => Ok(b),
+        Lenient::N(_) => Ok(false),
+        Lenient::Str(s) => match s.to_ascii_lowercase().as_str() {
             "y" | "yes" | "on" | "true" => Ok(true),
             "n" | "no" | "off" | "false" | "" => Ok(false),
             _ => Err(de::Error::custom(format!(
@@ -30,20 +30,20 @@ fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 fn lenient_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum S {
-        S(String),
+    enum Scalar {
+        Str(String),
         I(i64),
         F(f64),
         B(bool),
         #[allow(dead_code)]
         N(Option<()>),
     }
-    Ok(match S::deserialize(d)? {
-        S::S(s) => s,
-        S::I(i) => i.to_string(),
-        S::F(f) => f.to_string(),
-        S::B(b) => b.to_string(),
-        S::N(_) => String::new(),
+    Ok(match Scalar::deserialize(d)? {
+        Scalar::Str(s) => s,
+        Scalar::I(i) => i.to_string(),
+        Scalar::F(f) => f.to_string(),
+        Scalar::B(b) => b.to_string(),
+        Scalar::N(_) => String::new(),
     })
 }
 

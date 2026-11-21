@@ -180,10 +180,13 @@ impl<W: Write> Image<W> {
             for e in ents {
                 self.append_file(&join(&f, &e))?;
             }
-        } else {
+        } else if meta.file_type().is_file() {
             let content =
                 std::fs::read(&f).map_err(|e| Error::msg(format!("open {f}: {}", strerror(&e))))?;
             self.append_content(&f, perm, &content)?;
+        } else {
+            // never slurp block/char devices (a whole disk) or block on FIFOs
+            return Err(Error::msg(format!("{f}: not a regular file, directory or symlink")));
         }
         Ok(())
     }
@@ -232,14 +235,30 @@ fn elf_path(lib: &str) -> Option<String> {
         .find(|p| std::fs::metadata(p).is_ok())
 }
 
+/// Create a fresh 0600 file in $TMPDIR with O_EXCL (never follows or reuses a planted path).
+fn secure_temp_file(content: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir();
+    for _ in 0..64 {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let p = dir.join(format!("ukigen.strip.{}.{}.{nanos:08x}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p) {
+            Ok(mut f) => {
+                f.write_all(content)?;
+                return Ok(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("could not create a unique temp file"))
+}
+
 fn strip_elf(content: &[u8], strip_all: bool) -> Result<Vec<u8>, String> {
-    let tmp = std::env::temp_dir().join(format!(
-        "booster.strip.{}.{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let tmp = PathBuf::from(tmp.to_string_lossy().replace(['(', ')'], ""));
-    std::fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    let tmp = secure_temp_file(content).map_err(|e| format!("temp file: {e}"))?;
     let mut cmd = Command::new("strip");
     for r in [
         ".note.*",

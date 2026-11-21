@@ -67,7 +67,7 @@ impl<'a> Elf<'a> {
             shstrndx.ok_or_else(err)?,
         );
         for i in 0..shnum {
-            let o = (shoff + i * shentsize) as usize;
+            let o = shoff.saturating_add(i.saturating_mul(shentsize)).min(usize::MAX as u64 / 2) as usize;
             let sh = if is64 {
                 Shdr {
                     name: e.u32(o).ok_or_else(err)?,
@@ -123,8 +123,8 @@ impl<'a> Elf<'a> {
         if s.ty == SHT_NOBITS {
             return &[];
         }
-        let start = (s.offset as usize).min(self.data.len());
-        let end = (start + s.size as usize).min(self.data.len());
+        let start = (s.offset.min(self.data.len() as u64)) as usize;
+        let end = start.saturating_add(s.size.min(usize::MAX as u64) as usize).min(self.data.len());
         &self.data[start..end]
     }
 
@@ -198,7 +198,7 @@ impl<'a> Elf<'a> {
         Some(String::from_utf8_lossy(&d[..end]).into_owned())
     }
 
-    /// `firmware=` entries from .modinfo.
+    /// `key=value` entries from .modinfo (e.g. key "firmware").
     pub fn modinfo(&self, key: &str) -> Vec<String> {
         let prefix = format!("{key}=");
         self.section(".modinfo")

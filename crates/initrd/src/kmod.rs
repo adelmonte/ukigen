@@ -239,48 +239,55 @@ impl Kmod {
         Ok(())
     }
 
+    /// Walk the modules dir in Go's filepath.Walk order (lexical, depth-first).
+    /// When a module name exists twice (e.g. a DKMS build in updates/ next to the in-tree
+    /// one), the copy modules.dep references wins: that is what depmod resolved, and
+    /// anything else would make the dependency lookup fail.
     fn scan_modules_dir(&mut self) -> Result<(), Error> {
         let root = self.host_modules_dir.clone();
-        let mut stack = vec![root.clone()];
+        let dep_paths: HashSet<String> = std::fs::read_to_string(root.join("modules.dep"))
+            .map(|t| t.lines().filter_map(|l| l.split(':').next()).map(String::from).collect())
+            .unwrap_or_default();
         let mut entries: Vec<(String, String, Vec<String>)> = Vec::new();
-        while let Some(dir) = stack.pop() {
-            let rd = std::fs::read_dir(&dir).map_err(|e| Error::io(&dir, e))?;
-            let mut names: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-            names.sort_by_key(|e| e.file_name());
-            for e in names {
+        fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String, Vec<String>)>) -> Result<(), Error> {
+            let rd = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
+            let mut ents: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+            ents.sort_by_key(|e| e.file_name());
+            for e in ents {
                 let path = e.path();
                 let ft = e.file_type().map_err(|err| Error::io(&path, err))?;
                 let name = e.file_name().to_string_lossy().into_owned();
                 if ft.is_dir() {
-                    if name == "build" && dir == root {
-                        continue;
+                    if !(name == "build" && dir == root) {
+                        walk(&path, root, out)?;
                     }
-                    stack.push(path);
                     continue;
                 }
                 let parts: Vec<&str> = name.split('.').collect();
                 if parts.len() < 2 || parts.len() > 3 || parts[1] != "ko" {
                     continue;
                 }
-                let mod_name = normalize(parts[0]);
-                let rel = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
                 let aliases = if parts.len() == 3 {
-                    vec![
-                        rel.strip_suffix(&format!(".{}", parts[2]))
-                            .unwrap()
-                            .to_string(),
-                    ]
+                    vec![rel.strip_suffix(&format!(".{}", parts[2])).unwrap().to_string()]
                 } else {
                     vec![]
                 };
-                entries.push((mod_name, rel, aliases));
+                out.push((normalize(parts[0]), rel, aliases));
             }
+            Ok(())
         }
+        walk(&root, &root, &mut entries)?;
         for (m, rel, al) in entries {
+            if let Some(old) = self.name_to_path.forward.get(&m).cloned()
+                && old != rel
+                && dep_paths.contains(&rel)
+                && !dep_paths.contains(&old)
+            {
+                debug(&format!("module {m}: using {rel} (referenced by modules.dep) instead of {old}"));
+                self.name_to_path.forward.remove(&m);
+                self.name_to_path.reverse.retain(|_, v| *v != m);
+            }
             if let Err(e) = self.name_to_path.add(&m, &rel, &al) {
                 warning(&e);
             }

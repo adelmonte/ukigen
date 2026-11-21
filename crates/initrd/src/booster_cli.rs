@@ -160,6 +160,10 @@ fn run(args: &[String]) -> Result<i32, CliErr> {
                     _ => Err(CliErr(format!("expected argument for flag `--{opt}'"))),
                 }
             };
+            let is_bool = matches!(name.as_str(), "v" | "verbose" | "h" | "help" | "f" | "force" | "universal" | "strip");
+            if is_bool && inline.is_some() {
+                return Err(CliErr(format!("bool flag `--{name}' cannot have an argument")));
+            }
             match name.as_str() {
                 "v" | "verbose" => verbose = true,
                 "h" | "help" => {
@@ -289,7 +293,7 @@ fn run_ls(image: &str) -> Result<(), Error> {
         match h.mode & cpio::TYPE_MASK {
             cpio::TYPE_DIR => writeln!(out, "{}/", h.name)?,
             cpio::TYPE_SYMLINK => {
-                let t = r.read_data()?;
+                let t = r.read_data_limited(cpio::MAX_NAME as u64)?;
                 writeln!(out, "{} -> {}", h.name, String::from_utf8_lossy(&t))?
             }
             cpio::TYPE_SOCKET
@@ -307,8 +311,9 @@ fn run_cat(image: &str, file: &str) -> Result<(), Error> {
     let mut r = open(image)?;
     while let Some(h) = r.next_header()? {
         if h.name == file {
-            let d = r.read_data()?;
-            std::io::stdout().write_all(&d)?;
+            let mut out = std::io::stdout().lock();
+            r.copy_data(&mut out)?;
+            out.flush()?;
             return Ok(());
         }
     }
@@ -383,7 +388,7 @@ fn run_unpack(image: &str, out_dir: &str) -> Result<(), Error> {
                 }
             }
             cpio::TYPE_SYMLINK => {
-                let t = r.read_data()?;
+                let t = r.read_data_limited(cpio::MAX_NAME as u64)?;
                 std::os::unix::fs::symlink(String::from_utf8_lossy(&t).as_ref(), &out).map_err(
                     |e| Error::msg(format!("symlink {}: {}", out.display(), strerror(&e))),
                 )?;
@@ -394,8 +399,8 @@ fn run_unpack(image: &str, out_dir: &str) -> Result<(), Error> {
             }
             cpio::TYPE_REG => {
                 ensure_not_symlink(&out)?;
-                let d = r.read_data()?;
-                std::fs::write(&out, d)?;
+                let mut f = std::fs::File::create(&out)?;
+                r.copy_data(&mut f)?;
             }
             m => log::warning(&format!("Unknown type for file {}: {:#o}", h.name, m)),
         }

@@ -9,43 +9,46 @@ impl std::fmt::Display for BadPattern {
     }
 }
 
-/// Returns true if `name` matches the shell pattern.
+/// Returns true if `name` matches the shell pattern (Go semantics: `*` and `?` never match
+/// '/', character classes may; matching is per Unicode scalar, not per byte).
 pub fn matches(pattern: &str, name: &str) -> Result<bool, BadPattern> {
-    let p = pattern.as_bytes();
-    let n = name.as_bytes();
-    // fast path: no metacharacters
-    if !p.iter().any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\')) {
-        return Ok(p == n);
+    if !pattern.contains(['*', '?', '[', '\\']) {
+        return Ok(pattern == name);
     }
-    m(p, n)
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    m(&p, &n)
 }
 
-fn m(p: &[u8], n: &[u8]) -> Result<bool, BadPattern> {
+fn m(p: &[char], n: &[char]) -> Result<bool, BadPattern> {
     let (mut pi, mut ni) = (0, 0);
     // backtracking point for the last '*'
     let mut star: Option<(usize, usize)> = None;
     loop {
         if pi < p.len() {
             match p[pi] {
-                b'*' => {
+                '*' => {
                     star = Some((pi + 1, ni));
                     pi += 1;
                     continue;
                 }
-                b'?' if ni < n.len() && n[ni] != b'/' => {
-                    pi += 1;
-                    ni += 1;
-                    continue;
+                '?' => {
+                    if ni < n.len() && n[ni] != '/' {
+                        pi += 1;
+                        ni += 1;
+                        continue;
+                    }
                 }
-                b'[' if ni < n.len() => {
-                    let (ok, next) = class(p, pi, n[ni])?;
-                    if ok && n[ni] != b'/' {
+                '[' => {
+                    let c = n.get(ni).copied();
+                    let (ok, next) = class(p, pi, c.unwrap_or('\0'))?;
+                    if c.is_some() && ok {
                         pi = next;
                         ni += 1;
                         continue;
                     }
                 }
-                b'\\' => {
+                '\\' => {
                     let c = *p.get(pi + 1).ok_or(BadPattern)?;
                     if ni < n.len() && n[ni] == c {
                         pi += 2;
@@ -53,23 +56,20 @@ fn m(p: &[u8], n: &[u8]) -> Result<bool, BadPattern> {
                         continue;
                     }
                 }
-                c if c != b'?' && c != b'[' && ni < n.len() && n[ni] == c => {
-                    pi += 1;
-                    ni += 1;
-                    continue;
+                c => {
+                    if ni < n.len() && n[ni] == c {
+                        pi += 1;
+                        ni += 1;
+                        continue;
+                    }
                 }
-                b'[' => {
-                    // validate the class even when the name is exhausted
-                    class(p, pi, 0)?;
-                }
-                _ => {}
             }
         } else if ni == n.len() {
             return Ok(true);
         }
         // mismatch: backtrack to the last star, which can't swallow '/'
         match star {
-            Some((sp, sn)) if sn < n.len() && n[sn] != b'/' => {
+            Some((sp, sn)) if sn < n.len() && n[sn] != '/' => {
                 pi = sp;
                 ni = sn + 1;
                 star = Some((sp, sn + 1));
@@ -83,18 +83,18 @@ fn m(p: &[u8], n: &[u8]) -> Result<bool, BadPattern> {
     }
 }
 
-fn validate(p: &[u8]) -> Result<(), BadPattern> {
+fn validate(p: &[char]) -> Result<(), BadPattern> {
     let mut i = 0;
     while i < p.len() {
         match p[i] {
-            b'\\' => {
+            '\\' => {
                 if i + 1 >= p.len() {
                     return Err(BadPattern);
                 }
                 i += 2;
             }
-            b'[' => {
-                i = class(p, i, 0)?.1;
+            '[' => {
+                i = class(p, i, '\0')?.1;
             }
             _ => i += 1,
         }
@@ -103,9 +103,9 @@ fn validate(p: &[u8]) -> Result<(), BadPattern> {
 }
 
 /// Parse a `[...]` class starting at p[i]; returns (matched, index after ']').
-fn class(p: &[u8], mut i: usize, c: u8) -> Result<(bool, usize), BadPattern> {
+fn class(p: &[char], mut i: usize, c: char) -> Result<(bool, usize), BadPattern> {
     i += 1;
-    let negate = p.get(i) == Some(&b'^');
+    let negate = p.get(i) == Some(&'^');
     if negate {
         i += 1;
     }
@@ -113,13 +113,13 @@ fn class(p: &[u8], mut i: usize, c: u8) -> Result<(bool, usize), BadPattern> {
     let mut n = 0;
     loop {
         let &ch = p.get(i).ok_or(BadPattern)?;
-        if ch == b']' && n > 0 {
+        if ch == ']' && n > 0 {
             i += 1;
             break;
         }
         let lo = esc(p, &mut i)?;
         let mut hi = lo;
-        if p.get(i) == Some(&b'-') {
+        if p.get(i) == Some(&'-') {
             i += 1;
             hi = esc(p, &mut i)?;
         }
@@ -131,18 +131,17 @@ fn class(p: &[u8], mut i: usize, c: u8) -> Result<(bool, usize), BadPattern> {
     Ok((matched != negate, i))
 }
 
-fn esc(p: &[u8], i: &mut usize) -> Result<u8, BadPattern> {
+fn esc(p: &[char], i: &mut usize) -> Result<char, BadPattern> {
     let &ch = p.get(*i).ok_or(BadPattern)?;
-    if ch == b'-' || ch == b']' {
+    if ch == '-' || ch == ']' {
         return Err(BadPattern);
     }
-    if ch == b'\\' {
-        *i += 1;
+    *i += 1;
+    if ch == '\\' {
         let &e = p.get(*i).ok_or(BadPattern)?;
         *i += 1;
         return Ok(e);
     }
-    *i += 1;
     Ok(ch)
 }
 
@@ -175,5 +174,8 @@ mod tests {
         assert!(matches("[", "a").is_err());
         assert!(matches("a[", "x").is_err());
         assert!(matches("*x", "xxx").unwrap());
+        // Go: classes may match '/', and matching is per rune
+        assert!(matches("a[^x]b", "a/b").unwrap());
+        assert!(matches("a?b", "a\u{e9}b").unwrap());
     }
 }

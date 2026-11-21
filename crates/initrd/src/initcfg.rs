@@ -122,7 +122,8 @@ pub fn scalar(s: &str) -> String {
         || s.contains(" #")
         || s.ends_with(':')
         || s.ends_with(' ')
-        || s.chars().any(|c| c.is_control());
+        // any non-ASCII char could be a YAML line break (U+0085, U+2028, U+2029)
+        || s.chars().any(|c| c.is_control() || !c.is_ascii());
     if reserved || numeric || special_start || bad_inside {
         let mut o = String::from("\"");
         for c in s.chars() {
@@ -132,7 +133,7 @@ pub fn scalar(s: &str) -> String {
                 '\n' => o.push_str("\\n"),
                 '\t' => o.push_str("\\t"),
                 '\r' => o.push_str("\\r"),
-                c if c.is_control() => {
+                c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
                     let _ = write!(o, "\\u{:04X}", c as u32);
                 }
                 c => o.push(c),
@@ -374,6 +375,8 @@ mod tests {
         assert_eq!(scalar("10.0.2.2"), "10.0.2.2");
         assert_eq!(scalar("1.5"), "\"1.5\"");
         assert_eq!(scalar("0x1f"), "\"0x1f\"");
+        // Unicode line separators must not split the scalar into a new key
+        assert_eq!(scalar("x\u{2028}enablelvm: true"), "\"x\\u2028enablelvm: true\"");
     }
 
     #[test]

@@ -97,6 +97,7 @@ pub fn append_crypttab<W: Write>(img: &mut Image<W>, path: &str) -> Result<bool,
             && kf != "none"
             && kf != "-"
             && kf.starts_with('/')
+            && !kf.starts_with("/dev/") // raw-device keyfiles are read at boot, never copied
             && !is_keyfile_on_device(kf)
         {
             img.append_file(kf).map_err(|err| {
