@@ -34,12 +34,32 @@ Speed on the same inputs:
 </details>
 
 <details>
-<summary>Not there yet</summary>
+<summary>Compatibility status (booster.yaml, kernel cmdline, LUKS)</summary>
 
-- **ukigen-init tokens and extras.** TPM2, FIDO2 and clevis tokens are recognised but not used yet: those disks fall back to the passphrase prompt. Plymouth, network/SSH unlock, vconsole keymaps and ZFS are not wired into the init yet.
-- PCR measurement/signing (`--measure`, `--pcr-*`, `--policy-digest`), `genkey`, shell completion. Each one errors clearly instead of being ignored.
-- Native Authenticode signing. It shells out to sbsign or pesign like ukify does.
-- QEMU tests (`tests/qemu/init-test.sh`, 15 boot scenarios) run locally, not in CI.
+✅ works and is tested · 🚧 not implemented yet
+
+| Feature | Generator (image build) | ukigen-init (boot) |
+|---|---|---|
+| `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `strip`, `extra_files`, `compression` | ✅ byte-identical to booster | ✅ |
+| `mount_timeout` | ✅ | ✅ |
+| `enable_lvm`, `enable_mdraid`, `mdraid_config_path` | ✅ | ✅ (via lvm/mdadm, like booster) |
+| `crypttab_path` / `/etc/crypttab` (`x-initrd.attach`) | ✅ | ✅ keyfile, keyfile-offset/size, header=, key-slot=, tries=, nofail, discard... |
+| LUKS passphrase / keyfile (LUKS1, LUKS2, PBKDF2, Argon2i/id) | — | ✅ |
+| `rd.luks.uuid/name/key/options/header`, `root=`, `resume=`, `rootflags`, `rootfstype`, `ro/rw`, `init=`, `booster.log`, `booster.debug`, `quiet`, module params | — | ✅ |
+| root by UUID / LABEL / PARTUUID / PARTLABEL / PARTNROFF / by-path / by-id / GPT auto-discovery | — | ✅ |
+| ext4, btrfs (multi-device wait), xfs, f2fs, vfat, iso9660, erofs, swap resume, fsck | — | ✅ |
+| `vconsole` (keymap, font) | ✅ | 🚧 |
+| `enable_zfs`, `zfs_import_params`, `zfs_cache_path` | ✅ | 🚧 |
+| `network` (dhcp, static ip, interfaces) | ✅ | 🚧 |
+| `network.ssh_*` (remote unlock over SSH) | ✅ | 🚧 |
+| LUKS token `systemd-tpm2` (incl. PIN) | — | 🚧 falls back to passphrase |
+| LUKS token `systemd-fido2`, `enable_fido2` | ✅ | 🚧 falls back to passphrase |
+| LUKS token `clevis` (tpm2, tang) | — | 🚧 falls back to passphrase |
+| `serialize_tokens`, `token_timeout`, `pin_delay` | ✅ | 🚧 |
+| `enable_plymouth` | ✅ | 🚧 |
+| eukify: PCR measurement/signing (`--measure`, `--pcr-*`, `--policy-digest`), `genkey` | 🚧 clear error | — |
+
+Images are written 0600 (booster uses 0644) because they can contain keyfiles and SSH host keys.
 
 </details>
 
