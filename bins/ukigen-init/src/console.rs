@@ -5,6 +5,15 @@ use std::sync::Mutex;
 
 static CONSOLE: Mutex<()> = Mutex::new(());
 
+/// A status line (touch prompts etc.): plymouth message when the splash is up.
+pub fn status(msg: &str) {
+    if crate::plymouth::enabled() {
+        crate::plymouth::message(msg);
+    } else {
+        print_line(msg);
+    }
+}
+
 pub fn print_line(msg: &str) {
     let _g = CONSOLE.lock().unwrap();
     let mut o = std::io::stdout().lock();
@@ -26,6 +35,12 @@ const MAX_PASSPHRASE: usize = 512;
 /// method won while we were waiting for the user).
 pub fn ask_password_cancellable(prompt: &str, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
     use std::sync::atomic::Ordering;
+    if crate::plymouth::enabled() {
+        match crate::plymouth::ask_password(prompt, cancel) {
+            Ok(r) => return Ok(r),
+            Err(e) => crate::log::warning!("Plymouth password prompt failed: {e}, falling back to console"),
+        }
+    }
     {
         // hold the console only while printing; logging must not stall behind a prompt
         let _g = CONSOLE.lock().unwrap();

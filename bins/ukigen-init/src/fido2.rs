@@ -239,7 +239,7 @@ pub fn token_password(t: &Token, name: &str, cancel: &AtomicBool) -> Result<Zero
         if devs.is_empty() {
             if !announced {
                 announced = true;
-                crate::console::print_line(&format!("Insert the FIDO2 key for {name}"));
+                crate::console::status(&format!("Insert the FIDO2 key for {name}"));
             }
             std::thread::sleep(Duration::from_millis(300));
             continue;
@@ -267,7 +267,7 @@ pub fn token_password(t: &Token, name: &str, cancel: &AtomicBool) -> Result<Zero
                 } else {
                     None
                 };
-                let mut touch = || crate::console::print_line(&format!("Please touch the FIDO2 key for {name}"));
+                let mut touch = || crate::console::status(&format!("Please touch the FIDO2 key for {name}"));
                 match assert_hmac_secret(&mut dev, &params, pin.as_deref().map(|v| &v[..]), cancel, &mut touch) {
                     Ok(secret) => {
                         info!("{name}: FIDO2 key {path} answered");

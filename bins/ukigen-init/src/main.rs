@@ -18,6 +18,7 @@ mod luks;
 mod mapping;
 mod modules;
 mod network;
+mod plymouth;
 mod state;
 mod sync;
 mod sys;
@@ -249,6 +250,7 @@ fn move_mounts() -> Result<(), String> {
 }
 
 fn switch_root(start: (u64, u64)) -> Result<(), String> {
+    plymouth::newroot(NEW_ROOT);
     move_mounts()?;
     delete_ramfs().map_err(|e| format!("wiping ramfs: {e}"))?;
     std::env::set_current_dir(NEW_ROOT).map_err(|e| format!("chdir: {e}"))?;
@@ -261,7 +263,11 @@ fn switch_root(start: (u64, u64)) -> Result<(), String> {
     }
     let mut args = vec![init.clone()];
     let real = std::fs::canonicalize(&init).map_err(|e| format!("realpath {init}: {e}"))?;
-    if real.to_string_lossy().ends_with("/systemd") {
+    let is_systemd = real.to_string_lossy().ends_with("/systemd");
+    if !is_systemd {
+        plymouth::quit(); // systemd takes the splash over itself
+    }
+    if is_systemd {
         let fd = sys::memfd("systemd-state").map_err(|e| format!("memfd create: {e}"))?;
         let mut f = std::fs::File::from(fd);
         writeln!(f, "initrd-timestamp={} {}", start.0, start.1).map_err(|e| e.to_string())?;
@@ -386,6 +392,10 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     let mut force: Vec<String> = s.config.modulesforceload.clone();
     force.extend(extra_force);
     let force_wg = modules::load(&force);
+    if s.config.enableplymouth {
+        force_wg.wait(); // DRM drivers are force-loaded for plymouth
+        plymouth::init(true);
+    }
     if let Some(vc) = &s.config.virtualconsole {
         force_wg.wait(); // keyboard/console drivers first
         vconsole::configure(vc);

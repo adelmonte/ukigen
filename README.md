@@ -57,7 +57,7 @@ Speed on the same inputs:
 | LUKS token `systemd-fido2`, `enable_fido2` (PIN, touch, PIN protocols 1 and 2) | ✅ | ✅ pure-Rust CTAP2; QEMU-tested against a software authenticator (no hardware key in CI) |
 | LUKS token `clevis` (tang, tpm2, sss; LUKS2 tokens and LUKS1 luksmeta) | — | ✅ QEMU-tested with real `clevis luks bind` and a real tang server |
 | `serialize_tokens`, `token_timeout`, `pin_delay`, `rd.luks.options=token-timeout=` | ✅ | ✅ concurrent and serialized modes like booster |
-| `enable_plymouth` | ✅ | 🚧 |
+| `enable_plymouth` (splash, password prompts, messages, newroot/quit) | ✅ | ✅ protocol unit-tested against a fake plymouthd; not boot-tested (plymouth not installed on the build host) |
 | eukify: PCR measurement/signing (`--measure`, `--pcr-*`, `--policy-digest`), `genkey` | 🚧 clear error | — |
 
 Images are written 0600 (booster uses 0644) because they can contain keyfiles and SSH host keys.
