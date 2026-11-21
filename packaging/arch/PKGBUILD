@@ -1,34 +1,47 @@
 # Local build: makepkg -si  (from this directory; builds from the repo checkout)
+#
+# Optional features are off by default. Turn them on here, e.g.
+#   _init_features=(network ssh)   or   _init_features=(full)
+#   _host_features=(systemd)       # PCR signing, genkey, systemd-sbsign, bootctl, kernel-install
+# init features: tpm2 fido2 clevis network ssh plymouth zfs vconsole systemd-handoff
+#                groups: systemd (tpm2 fido2 systemd-handoff), extras (the rest), full
+_init_features=()
+_host_features=()
+
 pkgname=ukigen
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Fast UKI and initramfs builder; drop-in for ukify/eukify and booster'
 arch=('x86_64' 'aarch64')
 license=('LGPL-2.1-or-later')
-depends=('gcc-libs' 'glibc' 'xz')
-makedepends=('rustup' 'clang')  # needs the $CARCH-unknown-linux-musl target
-optdepends=('systemd: provides the sd-stub linux*.efi.stub (or put a stub in /usr/lib/ukigen/)'
-            'sbsigntools: Secure Boot signing')
+depends=('gcc-libs' 'glibc')
+makedepends=('rustup' 'clang')  # rustup targets: $CARCH-unknown-linux-musl and $CARCH-unknown-uefi
+optdepends=('sbsigntools: Secure Boot signing (--signtool sbsign)')
 provides=('ukify' 'eukify' 'booster')
 conflicts=('eukify' 'booster' 'systemd-ukify')
 backup=('etc/ukigen.toml')
 source=()
 
+_feat() { local IFS=,; [ $# -gt 0 ] && printf -- '--features=%s' "$*"; }
+_efiarch() { case $CARCH in x86_64) echo x64 ;; aarch64) echo aa64 ;; esac; }
+
 build() {
   cd "$startdir/../.."
-  cargo build --release --locked -p ukigen
-  cargo build --release --locked -p ukigen-init --target "$CARCH-unknown-linux-musl"
+  cargo build --release --locked -p ukigen $(_feat "${_host_features[@]}")
+  cargo build --release --locked -p ukigen-init --target "$CARCH-unknown-linux-musl" $(_feat "${_init_features[@]}")
+  (cd stub && cargo build --release --locked --target "$CARCH-unknown-uefi")
 }
 
 check() {
   cd "$startdir/../.."
-  cargo test --release --locked
+  cargo test --release --locked --workspace
 }
 
 package() {
   cd "$startdir/../.."
   install -Dm755 target/release/ukigen "$pkgdir/usr/bin/ukigen"
   install -Dm755 "target/$CARCH-unknown-linux-musl/release/ukigen-init" "$pkgdir/usr/lib/ukigen/init"
+  install -Dm644 "stub/target/$CARCH-unknown-uefi/release/ukigen-stub.efi" "$pkgdir/usr/lib/ukigen/linux$(_efiarch).efi.stub"
   ln -s ukigen "$pkgdir/usr/bin/ukify"
   ln -s ukigen "$pkgdir/usr/bin/eukify"
   ln -s ukigen "$pkgdir/usr/bin/booster"
@@ -36,5 +49,7 @@ package() {
   install -Dm644 packaging/pacman/90-ukigen-install.hook "$pkgdir/usr/share/libalpm/hooks/90-ukigen-install.hook"
   install -Dm644 packaging/pacman/60-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/60-ukigen-remove.hook"
   install -Dm644 packaging/pacman/95-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/95-ukigen-remove.hook"
-  install -Dm755 packaging/kernel-install/60-ukigen.install "$pkgdir/usr/lib/kernel/install.d/60-ukigen.install"
+  if [[ " ${_host_features[*]} " == *" systemd "* ]]; then
+    install -Dm755 packaging/kernel-install/60-ukigen.install "$pkgdir/usr/lib/kernel/install.d/60-ukigen.install"
+  fi
 }

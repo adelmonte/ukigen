@@ -75,12 +75,11 @@ pub fn commit_temp(tmp: &Path, dest: &Path, durable: bool) -> io::Result<()> {
         File::open(tmp)?.sync_all()?;
     }
     fs::rename(tmp, dest)?;
-    if durable {
-        if let Some(d) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-            if let Ok(d) = File::open(d) {
-                let _ = d.sync_all();
-            }
-        }
+    if durable
+        && let Some(d) = dest.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Ok(d) = File::open(d)
+    {
+        let _ = d.sync_all();
     }
     Ok(())
 }

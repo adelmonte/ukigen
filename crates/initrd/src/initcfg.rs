@@ -381,12 +381,14 @@ mod tests {
 
     #[test]
     fn layout_matches_booster() {
-        let mut c = InitConfig::default();
-        c.network = Some(InitNetwork {
-            interfaces: vec![[0, 17, 34, 51, 68, 85]],
-            dhcp: true,
+        let mut c = InitConfig {
+            network: Some(InitNetwork {
+                interfaces: vec![[0, 17, 34, 51, 68, 85]],
+                dhcp: true,
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         c.module_dependencies
             .insert("sr_mod".into(), vec!["cdrom".into()]);
         c.modules_force_load = vec!["nvme".into()];

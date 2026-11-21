@@ -6,11 +6,9 @@ fn main() {
     unsafe {
         libc::mount(c"dev".as_ptr(), c"/dev".as_ptr(), c"devtmpfs".as_ptr(), 0, std::ptr::null());
     }
-    for m in ["/usr/lib/modules/uhid.ko"] {
-        if let Ok(f) = std::fs::File::open(m) {
-            // SAFETY: finit_module on an open module file.
-            unsafe { libc::syscall(libc::SYS_finit_module, f.as_raw_fd(), c"".as_ptr(), 0) };
-        }
+    if let Ok(f) = std::fs::File::open("/usr/lib/modules/uhid.ko") {
+        // SAFETY: finit_module on an open module file.
+        unsafe { libc::syscall(libc::SYS_finit_module, f.as_raw_fd(), c"".as_ptr(), 0) };
     }
     // SAFETY: fork/exec in a fresh PID 1.
     unsafe {

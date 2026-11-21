@@ -975,7 +975,7 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     }
     let n_cert = c.pcr_certificates.as_ref().map(Vec::len);
     let n_pub = c.pcr_public_keys.as_ref().map(Vec::len);
-    let n_priv = ns.has_list("pcr_private_keys").then(|| c.pcr_private_keys.len());
+    let n_priv = ns.has_list("pcr_private_keys").then_some(c.pcr_private_keys.len());
     let n_phase = c.phase_groups.as_ref().map(Vec::len);
     let n_ref = c.policyrefs.as_ref().map(Vec::len);
     if c.policy_digest && n_priv.is_some() {
@@ -1916,7 +1916,9 @@ fn measure_and_sign(c: &Config, secs: &mut Vec<Sec>, profile_start: usize, extra
     if !c.pcr_private_keys.is_empty() {
         let mut groups = Vec::new();
         let n = c.pcr_private_keys.len();
-        let mut key_groups: Vec<(String, Option<String>, Option<String>, Option<Vec<String>>, Option<String>)> = (0..n)
+        // (private key, public key, certificate, phases, policyref)
+        type KeyGroup = (String, Option<String>, Option<String>, Option<Vec<String>>, Option<String>);
+        let mut key_groups: Vec<KeyGroup> = (0..n)
             .map(|k| {
                 (
                     c.pcr_private_keys[k].clone(),
@@ -2036,10 +2038,10 @@ fn check_keys_nonexistent(c: &Config) -> Result<(), Fail> {
     let mut seen: Vec<(PathBuf, String)> = Vec::new();
     for (owner, p) in &paths {
         let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
-        if let Some((_, o)) = seen.iter().find(|(q, _)| *q == abs) {
-            if o != owner || paths.iter().filter(|(_, x)| x == p).count() > 1 && owner == "sb" {
-                return Err(fail(format!("Conflicting key output path: {}", abs.display())));
-            }
+        if let Some((_, o)) = seen.iter().find(|(q, _)| *q == abs)
+            && (o != owner || paths.iter().filter(|(_, x)| x == p).count() > 1 && owner == "sb")
+        {
+            return Err(fail(format!("Conflicting key output path: {}", abs.display())));
         }
         seen.push((abs, owner.clone()));
         if Path::new(p).exists() {
