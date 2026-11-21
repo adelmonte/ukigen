@@ -28,16 +28,18 @@ Speed on the same inputs:
 - Configured in `/etc/ukigen.toml` (defaults, per-kernel overrides, presets).
 - pacman hooks and a kernel-install plugin.
 - Secure Boot signing through sbsign, pesign or systemd-sbsign, same as ukify.
+- `ukigen-init`: its own static 1.4 MB PID 1 (`/usr/lib/ukigen/init`), reading booster's image format. It finds root by UUID, LABEL, PARTUUID, PARTLABEL, PARTNROFF, by-path, by-id or GPT auto-discovery. It unlocks LUKS1/LUKS2 (PBKDF2, Argon2 on every core) from a passphrase or keyfile, honours crypttab and `rd.luks.*`, assembles LVM and mdraid, then runs fsck and resume and switch_roots (including to systemd). Boot-tested in QEMU.
+- Hardened against crafted disks: unauthenticated LUKS2 metadata can't swap in `cipher_null`, oversized headers and GPTs are refused, and uevents are only accepted from the kernel.
 
 </details>
 
 <details>
 <summary>Not there yet</summary>
 
-- **Own init binary.** Images still use booster's `/usr/lib/booster/init`, so keep the booster package installed for that one file. A Rust init (`ukigen-init`) is next.
+- **ukigen-init tokens and extras.** TPM2, FIDO2 and clevis tokens are recognised but not used yet: those disks fall back to the passphrase prompt. Plymouth, network/SSH unlock, vconsole keymaps and ZFS are not wired into the init yet.
 - PCR measurement/signing (`--measure`, `--pcr-*`, `--policy-digest`), `genkey`, shell completion. Each one errors clearly instead of being ignored.
 - Native Authenticode signing. It shells out to sbsign or pesign like ukify does.
-- QEMU boot test is scripted (`tests/qemu/boot.sh`) but not wired into CI.
+- QEMU tests (`tests/qemu/init-test.sh`, 15 boot scenarios) run locally, not in CI.
 
 </details>
 
