@@ -104,6 +104,8 @@ pub struct Device {
     pub version: u16,
     hdr: Header,
     flags: Vec<String>,
+    /// LUKS1 clevis bindings stored with luksmeta (keyslot, compact JWE)
+    luksmeta: Vec<(i32, String)>,
 }
 
 /// An unlocked volume ready to be mapped.
@@ -222,7 +224,8 @@ impl Device {
             }
             v => return Err(Error::Unsupported(format!("LUKS version {v}"))),
         };
-        Ok(Device { file, header_file, detached: header.is_some(), metadata_end, path: path.into(), uuid, label, version, hdr, flags })
+        let luksmeta = if version == 1 { read_luksmeta(&header_file, &b).unwrap_or_default() } else { vec![] };
+        Ok(Device { file, header_file, detached: header.is_some(), metadata_end, path: path.into(), uuid, label, version, hdr, flags, luksmeta })
     }
 
     /// Read the JSON area of the best valid LUKS2 header copy (checksum-verified).
@@ -303,7 +306,14 @@ impl Device {
     }
 
     pub fn tokens(&self) -> Vec<Token> {
-        let Header::V2 { json } = &self.hdr else { return vec![] };
+        let Header::V2 { json } = &self.hdr else {
+            // LUKS1: clevis bindings from luksmeta, one per keyslot
+            return self
+                .luksmeta
+                .iter()
+                .map(|(slot, jwe)| Token { id: *slot as u32, kind: "clevis".into(), slots: vec![*slot], payload: Value::String(jwe.clone()) })
+                .collect();
+        };
         let mut out: Vec<Token> = json["tokens"]
             .as_object()
             .map(|o| {
@@ -503,6 +513,44 @@ impl Device {
 }
 
 /// LUKS2 config flag -> dm-crypt optional parameter; unknown flags are ignored.
+const LUKSMETA_CLEVIS_UUID: [u8; 16] = [0xcb, 0x6e, 0x89, 0x04, 0x81, 0xff, 0x40, 0xda, 0xa8, 0x4a, 0x07, 0xab, 0x9a, 0xb5, 0x71, 0x5e];
+
+/// luksmeta (used by `clevis luks bind` on LUKS1): a table in the gap between the keyslot
+/// material and the payload. All fields big-endian; slot offsets are relative to the table.
+fn read_luksmeta(f: &File, hdr: &[u8]) -> Option<Vec<(i32, String)>> {
+    let key_bytes = be32(&hdr[108..]) as u64;
+    let payload = be32(&hdr[104..]) as u64 * 512;
+    let mut end = 0u64;
+    for i in 0..8 {
+        let o = 208 + i * 48;
+        let (off, stripes) = (be32(&hdr[o + 40..]) as u64, be32(&hdr[o + 44..]) as u64);
+        end = end.max(off * 512 + (key_bytes * stripes).div_ceil(512) * 512);
+    }
+    let start = end.div_ceil(4096) * 4096;
+    if start >= payload {
+        return None;
+    }
+    // slot entries are uuid[16] + offset + length + crc32c, padded to 32 bytes
+    let lm = read_at(f, start, 16 + 8 * 32).ok()?;
+    if &lm[..8] != b"LUKSMETA" || be32(&lm[8..]) != 1 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for i in 0..8 {
+        let s = &lm[16 + i * 32..16 + (i + 1) * 32];
+        if s[..16] != LUKSMETA_CLEVIS_UUID {
+            continue;
+        }
+        let (off, len) = (be32(&s[16..]) as u64, be32(&s[20..]) as u64);
+        if len == 0 || len > 1 << 20 || start + off + len > payload {
+            continue;
+        }
+        let data = read_at(f, start + off, len as usize).ok()?;
+        out.push((i as i32, String::from_utf8_lossy(&data).trim_end_matches('\0').to_string()));
+    }
+    Some(out)
+}
+
 pub fn luks2_flag_to_dm(f: &str) -> Option<String> {
     match f {
         "allow-discards" | "same-cpu-crypt" | "submit-from-crypt-cpus" | "no-read-workqueue" | "no-write-workqueue" => {

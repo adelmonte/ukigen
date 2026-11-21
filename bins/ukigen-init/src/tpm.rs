@@ -195,6 +195,14 @@ impl Tpm {
         r.u32()
     }
 
+    fn unseal_pw(&mut self, item: u32) -> Result<Zeroizing<Vec<u8>>, String> {
+        let mut r = self.cmd(CC_UNSEAL, &[item], Some(&pw_session(&[])), &[])?;
+        let _param_size = r.u32()?;
+        let out = Zeroizing::new(r.b2()?);
+        r.data.iter_mut().for_each(|b| *b = 0);
+        Ok(out)
+    }
+
     fn unseal(&mut self, item: u32, session: u32, auth: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
         let mut s = Zeroizing::new(Vec::new());
         s.extend_from_slice(&session.to_be_bytes());
@@ -342,6 +350,45 @@ pub fn unseal(t: &SealedToken, auth: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>
     if res.is_err() {
         tpm.flush(session);
     }
+    res
+}
+
+/// clevis tpm2 pin: primary like `tpm2_createprimary -C o -G ecc|rsa -g sha256`, PCR policy
+/// session (no stored digest to compare: the TPM enforces the object's policy), unseal.
+pub fn unseal_clevis(public: &[u8], private: &[u8], pcrs: &[u32], bank_sha1: bool, rsa: bool) -> Result<Zeroizing<Vec<u8>>, String> {
+    if !wait_ready(Duration::from_secs(3)) {
+        info!("no tpm devices found after 3 seconds.");
+    }
+    let mut tpm = Tpm::open()?;
+    let primary = tpm.create_primary(!rsa).map_err(|e| format!("clevis tpm2: can't create primary key: {e}"))?;
+    let res = (|| {
+        let obj = tpm.load(primary, private, public).map_err(|e| format!("clevis tpm2: unable to load data: {e}"))?;
+        if pcrs.is_empty() {
+            // no PCR binding: clevis seals without a policy, plain (empty) password auth
+            let r = tpm.unseal_pw(obj);
+            tpm.flush(obj);
+            return r.map_err(|e| format!("clevis tpm2: unable to unseal: {e}"));
+        }
+        let session = match tpm.start_policy_session() {
+            Ok(s) => s,
+            Err(e) => {
+                tpm.flush(obj);
+                return Err(format!("unable to start session: {e}"));
+            }
+        };
+        let r = (|| {
+            if !pcrs.is_empty() {
+                tpm.policy_pcr(session, pcrs, if bank_sha1 { TPM_ALG_SHA1 } else { TPM_ALG_SHA256 })?;
+            }
+            tpm.unseal(obj, session, &[])
+        })();
+        if r.is_err() {
+            tpm.flush(session);
+        }
+        tpm.flush(obj);
+        r.map_err(|e| format!("clevis tpm2: unable to unseal: {e}"))
+    })();
+    tpm.flush(primary);
     res
 }
 

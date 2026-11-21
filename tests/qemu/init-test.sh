@@ -101,6 +101,32 @@ swtpm_start() { # mode: server|qemu
     fi
     sleep 0.5
 }
+# tang server for clevis tests. env: TANGD (tangd binary), TANGD_KEYGEN, CLEVIS_PATH/CLEVIS_LD
+tang_start() {
+    [ -f tang.pid ] && return
+    rm -rf tangdb; mkdir tangdb
+    LD_LIBRARY_PATH=${CLEVIS_LD:-} PATH=${CLEVIS_PATH:-}:$PATH "$TANGD_KEYGEN" tangdb > /dev/null 2>&1
+    cat > tangsrv.py <<'PYEOF'
+import os, socket, sys, signal
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 8889)); s.listen(16)
+while True:
+    c, _ = s.accept()
+    if os.fork() == 0:
+        os.dup2(c.fileno(), 0); os.dup2(c.fileno(), 1); os.execv(sys.argv[1], [sys.argv[1], sys.argv[2]])
+    c.close()
+PYEOF
+    LD_LIBRARY_PATH=${CLEVIS_LD:-} python3 -I tangsrv.py "$TANGD" "$W/tangdb" > /dev/null 2>&1 & echo $! > tang.pid
+    sleep 0.5
+    curl -sf http://127.0.0.1:8889/adv -o adv.jws || { echo "tang server did not start"; return 1; }
+}
+clevis_bind() { # img pin config
+    LD_LIBRARY_PATH=${CLEVIS_LD:-} PATH=${CLEVIS_PATH:-}:$PATH TPM2TOOLS_TCTI="swtpm:path=$W/srv.sock" \
+        clevis luks bind -y -d "$1" -k pass "$2" "$3" > "$1.bind.log" 2>&1 || { cat "$1.bind.log"; return 1; }
+}
+TANGCFG='{"url":"http://10.0.2.2:8889","adv":"adv.jws"}'
+NETYAML='compression: zstd\nnetwork:\n  dhcp: true\n'
+
 TPMQEMU="-chardev socket,id=chrtpm,path=$W/qctrl.sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0"
 
 run() {
@@ -180,11 +206,46 @@ run() {
         QEXTRA="$TPMQEMU -m 4096" bootpass tpm2-pin plain.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" lp.img 9999 1234
         grep -aq "unlocked via TPM2" tpm2-pin.log || { echo "FAIL tpm2-pin: not unlocked by the TPM"; fail=1; }
         [ -f swtpm.pid ] && kill "$(cat swtpm.pid)" 2>/dev/null; true ;;
+    clevis-tang)
+        tang_start || { fail=1; return; }
+        mkluks ct --type luks2 --pbkdf pbkdf2 --iter-time 100
+        clevis_bind ct.img tang "$TANGCFG" || { echo "FAIL clevis-tang: bind"; fail=1; return; }
+        image cnet "$NETYAML"
+        QEXTRA="-nic user,model=e1000" bootpass clevis-tang cnet.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" ct.img
+        grep -aq "unlocked via clevis" clevis-tang.log || { echo "FAIL clevis-tang: not unlocked by clevis"; fail=1; } ;;
+    clevis-tang-luks1)
+        tang_start || { fail=1; return; }
+        mkluks c1 --type luks1 --iter-time 100
+        clevis_bind c1.img tang "$TANGCFG" || { echo "FAIL clevis-tang-luks1: bind"; fail=1; return; }
+        image cnet "$NETYAML"
+        QEXTRA="-nic user,model=e1000" bootpass clevis-tang-luks1 cnet.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" c1.img
+        grep -aq "unlocked via clevis" clevis-tang-luks1.log || { echo "FAIL clevis-tang-luks1: not unlocked by clevis"; fail=1; } ;;
+    clevis-tpm2)
+        rm -rf tpmstate; mkluks cp --type luks2 --pbkdf pbkdf2 --iter-time 100
+        swtpm_start server
+        clevis_bind cp.img tpm2 '{}' || { echo "FAIL clevis-tpm2: bind"; fail=1; return; }
+        swtpm_start qemu
+        QEXTRA="$TPMQEMU" bootpass clevis-tpm2 plain.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" cp.img
+        grep -aq "unlocked via clevis" clevis-tpm2.log || { echo "FAIL clevis-tpm2: not unlocked by clevis"; fail=1; }
+        [ -f swtpm.pid ] && kill "$(cat swtpm.pid)" 2>/dev/null; true ;;
+    clevis-sss)
+        tang_start || { fail=1; return; }
+        rm -rf tpmstate; mkluks cs --type luks2 --pbkdf pbkdf2 --iter-time 100
+        swtpm_start server
+        clevis_bind cs.img sss "{\"t\":2,\"pins\":{\"tang\":[$TANGCFG],\"tpm2\":{}}}" || { echo "FAIL clevis-sss: bind"; fail=1; return; }
+        swtpm_start qemu
+        image cnet "$NETYAML"
+        QEXTRA="$TPMQEMU -nic user,model=e1000" bootpass clevis-sss cnet.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" cs.img
+        grep -aq "unlocked via clevis" clevis-sss.log || { echo "FAIL clevis-sss: not unlocked by clevis"; fail=1; }
+        [ -f swtpm.pid ] && kill "$(cat swtpm.pid)" 2>/dev/null; true ;;
     *) echo "unknown scenario $1"; fail=1 ;;
     esac
 }
 
+# always rebuild the base image so every scenario boots the current ukigen-init
+image plain 'compression: zstd\n'
 [ $# -eq 0 ] && set -- ext4-uuid ext4-label ext4-path gpt-partuuid gpt-partlabel gpt-partnroff sata-byid nvme initarg timeout \
-    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static tpm2 tpm2-pin
+    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static tpm2 tpm2-pin clevis-tang clevis-tang-luks1 clevis-tpm2 clevis-sss
 for s in "$@"; do run "$s"; done
+[ -f tang.pid ] && kill "$(cat tang.pid)" 2>/dev/null && rm -f tang.pid
 exit $fail
