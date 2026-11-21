@@ -240,7 +240,7 @@ impl Image<'_> {
         self.len == 0
     }
 
-    pub fn write_to<W: Write>(&self, w: &mut W) -> io::Result<()> {
+    pub fn write_to<W: Write + ?Sized>(&self, w: &mut W) -> io::Result<()> {
         w.write_all(&self.head)?;
         let zeros = [0u8; 4096];
         for c in &self.tail {
