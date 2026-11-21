@@ -3,11 +3,13 @@
 mod ata;
 mod blkinfo;
 mod block;
+mod clevis;
 mod cmdline;
 mod config;
 mod console;
 mod crypttab;
 mod devref;
+mod fido2;
 #[path = "../../../crates/initrd/src/glob.rs"]
 mod glob;
 mod hwpath;
@@ -19,6 +21,8 @@ mod network;
 mod state;
 mod sync;
 mod sys;
+mod tokens;
+mod tpm;
 mod uevent;
 mod util;
 mod vconsole;
@@ -51,6 +55,9 @@ fn handle_uevent(ev: uevent::UEvent) {
         sync::go(move || modules::load_modalias(&a));
     } else if ev.get("SUBSYSTEM") == "block" {
         sync::go(move || handle_block_uevent(&ev));
+    } else if ev.get("SUBSYSTEM") == "tpmrm" && ev.action == "add" {
+        info!("tpm available: {}", ev.get("DEVNAME"));
+        tpm::mark_ready();
     } else if ev.get("SUBSYSTEM") == "net" && ev.action == "add" {
         let ifname = ev.get("INTERFACE").to_string();
         sync::go(move || network::initialize_interface(&ifname));

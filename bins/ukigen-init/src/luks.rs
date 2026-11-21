@@ -2,7 +2,7 @@
 //! Tokens (TPM2 / FIDO2 / clevis) are recognised and logged; their slots stay open to the
 //! keyboard so a recovery passphrase always works.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -20,10 +20,15 @@ use crate::{console, modules, sys};
 
 static PASS_CACHE: Mutex<Vec<Zeroizing<Vec<u8>>>> = Mutex::new(Vec::new());
 static KEYBOARD: Mutex<()> = Mutex::new(());
+
+/// Serializes everything that reads from the keyboard (passphrases, PINs).
+pub fn keyboard_lock() -> std::sync::MutexGuard<'static, ()> {
+    KEYBOARD.lock().unwrap()
+}
 static COOKIE: AtomicU32 = AtomicU32::new(1);
 
 /// Try `pass` against `slots`; Some(volume) on success.
-fn try_slots(d: &Device, slots: &[i32], pass: &[u8]) -> Option<Volume> {
+pub fn try_slots(d: &Device, slots: &[i32], pass: &[u8]) -> Option<Volume> {
     for &s in slots {
         match d.unseal(s, pass) {
             Ok(v) => {
@@ -42,7 +47,7 @@ fn try_cached(d: &Device, slots: &[i32]) -> Option<Volume> {
     cached.iter().find_map(|p| try_slots(d, slots, p))
 }
 
-fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32) -> Option<Volume> {
+fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &AtomicBool) -> Option<Volume> {
     if let Some(v) = try_cached(d, slots) {
         return Some(v);
     }
@@ -54,12 +59,16 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32) -> Option<Vol
     let mut attempts = 0;
     let mut prefix = "";
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         if max_tries > 0 && attempts >= max_tries {
             warning!("maximum passphrase attempts ({max_tries}) reached for {name}");
             return None;
         }
-        let pass = match console::ask_password(&format!("{prefix}Enter passphrase for {name}:")) {
-            Ok(p) => p,
+        let pass = match console::ask_password_cancellable(&format!("{prefix}Enter passphrase for {name}:"), cancel) {
+            Ok(Some(p)) => p,
+            Ok(None) => return None, // a token unlocked the device meanwhile
             Err(e) => {
                 warning!("reading password: {e}");
                 return None;
@@ -191,28 +200,21 @@ fn open(dev: &str, m: &LuksMapping) -> Result<(), String> {
             return Err(format!("device {dev}: key-slot={} not found in available slots", m.key_slot));
         }
     }
-    for t in d.tokens() {
-        if t.kind != "systemd-recovery" {
-            info!("{dev}: token #{} ({}) is not supported yet, falling back to passphrase", t.id, t.kind);
-        }
-    }
-
-    let vol = if !m.keyfile.is_empty() {
-        let v = match read_keyfile(m) {
-            Ok(k) if !k.is_empty() => try_slots(&d, &slots, &k),
-            Ok(_) => None,
-            Err(e) => {
-                warning!("reading keyfile {}: {e}", m.keyfile);
-                None
+    let vol = crate::tokens::unlock(&d, &slots, m, |d, slots, cancel| {
+        if !m.keyfile.is_empty() {
+            match read_keyfile(m) {
+                Ok(k) if !k.is_empty() => {
+                    if let Some(v) = try_slots(d, slots, &k) {
+                        return Some(v);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => warning!("reading keyfile {}: {e}", m.keyfile),
             }
-        };
-        if v.is_none() {
             warning!("password in keyfile {} was unable to unseal {}", m.keyfile, m.name);
         }
-        v.or_else(|| keyboard(&d, &slots, &m.name, m.tries))
-    } else {
-        keyboard(&d, &slots, &m.name, m.tries)
-    };
+        keyboard(d, slots, &m.name, m.tries, cancel)
+    });
     let vol = vol.ok_or_else(|| format!("failed to unlock {dev}: all unlock attempts exhausted"))?;
     load_crypto_modules(&vol.encryption);
     dm.wait();

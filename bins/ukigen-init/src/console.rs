@@ -22,9 +22,10 @@ pub fn print(msg: &str) {
 /// Longest passphrase accepted interactively (cryptsetup's limit).
 const MAX_PASSPHRASE: usize = 512;
 
-/// Read a passphrase with echo off, straight from fd 0 into one pre-sized zeroizing buffer
-/// (no std stdin buffer, no reallocations that leave copies behind).
-pub fn ask_password(prompt: &str) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+/// Like ask_password, but returns Ok(None) as soon as `cancel` is set (another unlock
+/// method won while we were waiting for the user).
+pub fn ask_password_cancellable(prompt: &str, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+    use std::sync::atomic::Ordering;
     {
         // hold the console only while printing; logging must not stall behind a prompt
         let _g = CONSOLE.lock().unwrap();
@@ -36,6 +37,15 @@ pub fn ask_password(prompt: &str) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>
     let mut line = zeroize::Zeroizing::new(Vec::with_capacity(MAX_PASSPHRASE));
     let mut b = [0u8; 1];
     let res = loop {
+        if cancel.load(Ordering::Relaxed) {
+            break Ok(false);
+        }
+        let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd.
+        let pr = unsafe { libc::poll(&mut pfd, 1, 100) };
+        if pr == 0 {
+            continue;
+        }
         // SAFETY: reading one byte into a valid buffer.
         let n = unsafe { libc::read(0, b.as_mut_ptr() as *mut libc::c_void, 1) };
         if n < 0 {
@@ -46,16 +56,18 @@ pub fn ask_password(prompt: &str) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>
             break Err(e);
         }
         if n == 0 || b[0] == b'\n' || b[0] == b'\r' {
-            break Ok(());
+            break Ok(true);
         }
-        if line.len() < MAX_PASSPHRASE {
+        if b[0] == 0x7f || b[0] == 0x08 {
+            line.pop(); // backspace
+        } else if line.len() < MAX_PASSPHRASE {
             line.push(b[0]);
         }
     };
     zeroize::Zeroize::zeroize(&mut b);
     let _ = crate::sys::set_echo(true);
     print_line("");
-    res.map(|_| line)
+    res.map(|done| done.then_some(line))
 }
 
 pub fn read_line() -> String {

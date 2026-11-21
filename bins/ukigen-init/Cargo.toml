@@ -11,3 +11,6 @@ serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 ukigen-luks = { path = "../../crates/luks" }
 zeroize = "1"
+sha2 = "0.10"
+hmac = "0.12"
+serde_json = "1"

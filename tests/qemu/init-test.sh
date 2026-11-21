@@ -71,13 +71,13 @@ bootpass() { # name img cmdline disk passphrases...
     rm -f "$name.fifo"; mkfifo "$name.fifo"
     ( LD_LIBRARY_PATH=${QEMU_LD:-} timeout 120 "$QEMU" -enable-kvm -cpu host -smp 4 -m 1536 -nographic -no-reboot \
         -kernel "$MODS/vmlinuz" -initrd "$img" -append "console=ttyS0 panic=-1 $cmd" \
-        -drive file="$disk",format=raw,if=virtio < "$name.fifo" > "$name.log" 2>&1 ) &
+        -drive file="$disk",format=raw,if=virtio ${QEXTRA:-} < "$name.fifo" > "$name.log" 2>&1 ) &
     local qpid=$!
     exec 7>"$name.fifo"
     local n=0
     for p in "$@"; do
         n=$((n+1))
-        for _ in $(seq 600); do [ "$(grep -c 'Enter passphrase' "$name.log" 2>/dev/null)" -ge $n ] && break; sleep 0.1; done
+        for _ in $(seq 900); do [ "$(grep -aEc 'Enter (passphrase|TPM2 PIN|FIDO2 PIN)' "$name.log" 2>/dev/null)" -ge $n ] && break; sleep 0.1; done
         printf '%s\r' "$p" >&7
     done
     wait $qpid; exec 7>&-
@@ -87,6 +87,21 @@ bootpass() { # name img cmdline disk passphrases...
         echo "FAIL $name"; grep -E "booster:|ukigen-init|panic|passphrase" "$name.log" | tail -15; fail=1
     fi
 }
+
+# software TPM: enroll with systemd-cryptenroll through the swtpm TCTI, then hand the
+# same TPM state to QEMU. env: SWTPM (binary), SWTPM_LD (its LD_LIBRARY_PATH)
+swtpm_start() { # mode: server|qemu
+    [ -f swtpm.pid ] && kill "$(cat swtpm.pid)" 2>/dev/null; sleep 0.3; rm -f swtpm.pid srv.sock srv.sock.ctrl qctrl.sock
+    mkdir -p tpmstate
+    if [ "$1" = server ]; then
+        LD_LIBRARY_PATH=$SWTPM_LD "$SWTPM" socket --tpm2 --tpmstate dir="$W/tpmstate" --server type=unixio,path="$W/srv.sock" \
+            --ctrl type=unixio,path="$W/srv.sock.ctrl" --flags not-need-init,startup-clear --daemon --pid file="$W/swtpm.pid"
+    else
+        LD_LIBRARY_PATH=$SWTPM_LD "$SWTPM" socket --tpm2 --tpmstate dir="$W/tpmstate" --ctrl type=unixio,path="$W/qctrl.sock" --daemon --pid file="$W/swtpm.pid"
+    fi
+    sleep 0.5
+}
+TPMQEMU="-chardev socket,id=chrtpm,path=$W/qctrl.sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0"
 
 run() {
     case $1 in
@@ -147,11 +162,29 @@ run() {
         LD_LIBRARY_PATH=${QEMU_LD:-} timeout 60 "$QEMU" -enable-kvm -cpu host -m 1024 -nographic -no-reboot -kernel "$MODS/vmlinuz" -initrd nets.img \
             -append "console=ttyS0 root=LABEL=missing booster.log=debug,console" -nic user,model=e1000 < /dev/null > net-static.log 2>&1
         grep -q "network configured" net-static.log && echo "ok   net-static: configured" || { echo "FAIL net-static"; grep -i "network\|eth" net-static.log | tail -5; fail=1; } ;;
+    tpm2)
+        rm -rf tpmstate; mkluks lt --type luks2 --pbkdf pbkdf2 --iter-time 100
+        swtpm_start server
+        systemd-cryptenroll --unlock-key-file=pass --tpm2-device=swtpm:path="$W/srv.sock" --tpm2-pcrs= lt.img > /dev/null 2>&1 || { echo "FAIL tpm2: enroll"; fail=1; return; }
+        swtpm_start qemu
+        # no passphrase is typed: only the TPM can unlock it
+        QEXTRA="$TPMQEMU" bootpass tpm2 plain.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" lt.img
+        grep -aq "unlocked via TPM2" tpm2.log || { echo "FAIL tpm2: not unlocked by the TPM"; fail=1; }
+        [ -f swtpm.pid ] && kill "$(cat swtpm.pid)" 2>/dev/null; true ;;
+    tpm2-pin)
+        rm -rf tpmstate; mkluks lp --type luks2 --pbkdf pbkdf2 --iter-time 100
+        swtpm_start server
+        NEWPIN=1234 systemd-cryptenroll --unlock-key-file=pass --tpm2-device=swtpm:path="$W/srv.sock" --tpm2-pcrs= --tpm2-with-pin=yes lp.img > /dev/null 2>&1 || { echo "FAIL tpm2-pin: enroll"; fail=1; return; }
+        swtpm_start qemu
+        # wrong PIN first, then the right one
+        QEXTRA="$TPMQEMU -m 4096" bootpass tpm2-pin plain.img "root=UUID=$FS_UUID rd.luks.uuid=$LUKS_UUID booster.log=debug,console" lp.img 9999 1234
+        grep -aq "unlocked via TPM2" tpm2-pin.log || { echo "FAIL tpm2-pin: not unlocked by the TPM"; fail=1; }
+        [ -f swtpm.pid ] && kill "$(cat swtpm.pid)" 2>/dev/null; true ;;
     *) echo "unknown scenario $1"; fail=1 ;;
     esac
 }
 
 [ $# -eq 0 ] && set -- ext4-uuid ext4-label ext4-path gpt-partuuid gpt-partlabel gpt-partnroff sata-byid nvme initarg timeout \
-    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static
+    luks2-argon2id luks2-wrong-then-right luks2-root-is-luks luks1-mapper luks2-crypttab-keyfile net-dhcp net-static tpm2 tpm2-pin
 for s in "$@"; do run "$s"; done
 exit $fail

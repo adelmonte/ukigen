@@ -40,13 +40,14 @@ pub fn pbkdf2(hash: &str, pass: &[u8], salt: &[u8], iters: u32, out: &mut [u8]) 
     r.map_err(|e| Error::Format(format!("pbkdf2: {e}")))
 }
 
-/// Half of MemTotal in KiB (an attacker-written header must not OOM PID 1).
+/// Physical memory in KiB, capped at 4 GiB: a header asking for more than the machine
+/// has can only be an attack (or a different machine) and must not OOM PID 1.
 fn argon2_memory_limit() -> u32 {
     let total = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:").and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())))
         .unwrap_or(u64::from(MAX_ARGON2_KIB) * 2);
-    (total / 2).min(u64::from(MAX_ARGON2_KIB)) as u32
+    total.min(u64::from(MAX_ARGON2_KIB)) as u32
 }
 
 pub fn argon2(id: bool, pass: &[u8], salt: &[u8], time: u32, memory_kib: u32, cpus: u32, out: &mut [u8]) -> Result<(), Error> {

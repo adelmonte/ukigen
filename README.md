@@ -52,10 +52,11 @@ Speed on the same inputs:
 | `enable_zfs`, `zfs_import_params`, `zfs_cache_path` | ✅ | ✅ via zpool/zfs like booster (not QEMU-tested: no ZFS in the test kernel) |
 | `network` (dhcp, static ip, interfaces) | ✅ | ✅ |
 | `network.ssh_*` (remote unlock over SSH) | ✅ | 🚧 |
-| LUKS token `systemd-tpm2` (incl. PIN) | — | 🚧 falls back to passphrase |
+| LUKS token `systemd-tpm2` (PCR policy, PIN incl. systemd 257+ Argon2id PIN, persisted or created SRK) | — | ✅ QEMU + swtpm with real systemd-cryptenroll tokens |
+| `systemd-tpm2` signed PCR policies (`tpm2_pubkey`) and pcrlock | — | 🚧 falls back to passphrase (booster lacks these too) |
 | LUKS token `systemd-fido2`, `enable_fido2` | ✅ | 🚧 falls back to passphrase |
 | LUKS token `clevis` (tpm2, tang) | — | 🚧 falls back to passphrase |
-| `serialize_tokens`, `token_timeout`, `pin_delay` | ✅ | 🚧 |
+| `serialize_tokens`, `token_timeout`, `pin_delay`, `rd.luks.options=token-timeout=` | ✅ | ✅ concurrent and serialized modes like booster |
 | `enable_plymouth` | ✅ | 🚧 |
 | eukify: PCR measurement/signing (`--measure`, `--pcr-*`, `--policy-digest`), `genkey` | 🚧 clear error | — |
 
