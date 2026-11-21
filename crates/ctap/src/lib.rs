@@ -165,7 +165,7 @@ impl Shared {
 
     /// `iv` is ignored for protocol 1 (all-zero IV); protocol 2 prepends it.
     pub fn encrypt(&self, data: &[u8], iv: [u8; 16]) -> Vec<u8> {
-        assert!(data.len() % 16 == 0, "CTAP plaintexts are block-aligned");
+        assert!(data.len().is_multiple_of(16), "CTAP plaintexts are block-aligned");
         let iv = if self.protocol == 1 { [0u8; 16] } else { iv };
         let mut buf = data.to_vec();
         let n = buf.len();

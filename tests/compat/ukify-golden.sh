@@ -41,8 +41,11 @@ both config build --config ukify.conf
 both legacy-positional "$K" i1.img
 both dup-section build --linux "$K" --section .cmdline:x --cmdline y
 both missing-file build --linux /nonexistent
-# PCR signing (needs systemd-measure in PATH for the reference)
-if command -v systemd-measure >/dev/null || [ -x /usr/lib/systemd/systemd-measure ]; then
+# PCR signing (needs systemd-measure in PATH for the reference, and ukigen built with
+# --features systemd; the default build must refuse with a clear message instead)
+if ./eukify build --linux "$K" --cmdline x --measure --output nosd.efi 2>&1 | grep -q 'built without the `systemd` feature'; then
+    echo "ok   pcr-refused (ukigen built without the systemd feature; PCR cases skipped)"
+elif command -v systemd-measure >/dev/null || [ -x /usr/lib/systemd/systemd-measure ]; then
     export PATH=$PATH:/usr/lib/systemd
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out pcr.key 2>/dev/null
     openssl pkey -in pcr.key -pubout -out pcr.pub

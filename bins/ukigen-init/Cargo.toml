@@ -5,22 +5,40 @@ edition.workspace = true
 license.workspace = true
 description = "PID 1 for ukigen/booster initramfs images"
 
+# Everything beyond passphrase/keyfile LUKS, LVM/mdraid and mounting root is optional and
+# OFF by default. `systemd` = systemd-cryptenroll token formats + systemd handoff;
+# `extras` = the remaining booster features.
+[features]
+default = []
+tpm2 = ["dep:hmac"]
+fido2 = ["dep:ukigen-ctap", "dep:p256"]
+clevis = ["dep:aes-gcm", "dep:p256", "dep:p384", "dep:p521", "dep:rand_core", "dep:num-bigint", "dep:sha1"]
+network = []
+ssh = ["network", "dep:russh", "dep:tokio"]
+plymouth = []
+zfs = []
+vconsole = []
+systemd-handoff = []
+systemd = ["tpm2", "fido2", "systemd-handoff"]
+extras = ["clevis", "ssh", "network", "plymouth", "zfs", "vconsole"]
+full = ["systemd", "extras"]
+
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 ukigen-luks = { path = "../../crates/luks" }
-ukigen-ctap = { path = "../../crates/ctap" }
 zeroize = "1"
 sha2 = "0.10"
-hmac = "0.12"
 serde_json = "1"
-sha1 = "0.10"
-aes-gcm = "0.10"
-p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh"] }
-p384 = { version = "0.13", default-features = false, features = ["arithmetic"] }
-p521 = { version = "0.13", default-features = false, features = ["arithmetic"] }
-rand_core = "0.6"
-num-bigint = "0.4"
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
-tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+ukigen-ctap = { path = "../../crates/ctap", optional = true }
+hmac = { version = "0.12", optional = true }
+sha1 = { version = "0.10", optional = true }
+aes-gcm = { version = "0.10", optional = true }
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh"], optional = true }
+p384 = { version = "0.13", default-features = false, features = ["arithmetic"], optional = true }
+p521 = { version = "0.13", default-features = false, features = ["arithmetic"], optional = true }
+rand_core = { version = "0.6", optional = true }
+num-bigint = { version = "0.4", optional = true }
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "macros"], optional = true }

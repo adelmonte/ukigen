@@ -1,5 +1,29 @@
 //! Plymouth boot splash (booster's plymouth.go / plysocket.go): start plymouthd, ask for
 //! passwords through its socket, show status messages, hand over the new root.
+//! Without the `plymouth` feature this module compiles to no-ops.
+
+#[cfg(not(feature = "plymouth"))]
+mod disabled {
+    use std::sync::atomic::AtomicBool;
+    use zeroize::Zeroizing;
+    pub fn enabled() -> bool {
+        false
+    }
+    pub fn init(_: bool) {}
+    pub fn ask_password(_: &str, _: &AtomicBool) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+        Ok(None)
+    }
+    pub fn message(_: &str) {}
+    pub fn newroot(_: &str) {}
+    pub fn quit() {}
+}
+#[cfg(not(feature = "plymouth"))]
+pub use disabled::*;
+#[cfg(feature = "plymouth")]
+pub use real::*;
+
+#[cfg(feature = "plymouth")]
+mod real {
 
 use std::io::{Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -266,4 +290,5 @@ mod tests {
         assert_eq!(&pw[..], b"hunter2");
         srv.join().unwrap();
     }
+}
 }

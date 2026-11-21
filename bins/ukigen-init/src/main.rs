@@ -3,12 +3,14 @@
 mod ata;
 mod blkinfo;
 mod block;
+#[cfg(feature = "clevis")]
 mod clevis;
 mod cmdline;
 mod config;
 mod console;
 mod crypttab;
 mod devref;
+#[cfg(feature = "fido2")]
 mod fido2;
 #[path = "../../../crates/initrd/src/glob.rs"]
 mod glob;
@@ -17,17 +19,24 @@ mod log;
 mod luks;
 mod mapping;
 mod modules;
+#[cfg(feature = "network")]
 mod network;
-mod plymouth;
+pub mod plymouth;
+#[cfg(feature = "ssh")]
 mod ssh;
 mod state;
 mod sync;
 mod sys;
 mod tokens;
+// shared by tpm2 and clevis; each uses a different subset
+#[cfg(any(feature = "tpm2", feature = "clevis"))]
+#[cfg_attr(not(all(feature = "tpm2", feature = "clevis")), allow(dead_code))]
 mod tpm;
 mod uevent;
 mod util;
+#[cfg(feature = "vconsole")]
 mod vconsole;
+#[cfg(feature = "zfs")]
 mod zfs;
 
 use std::io::{Seek, Write};
@@ -36,6 +45,44 @@ use std::path::Path;
 use std::time::Duration;
 
 use log::{debug, info, severe, warning};
+
+/// Compiled-in optional features, one marker string each. The generator looks for
+/// `ukigen-init-feature:<name>;` in the init binary to warn when booster.yaml asks for
+/// something this init can't do. `ukigen-init-features;` marks a feature-aware init.
+#[used]
+static FEATURES_MARKER: [u8; 21] = *b"ukigen-init-features;";
+#[cfg(feature = "tpm2")]
+#[used]
+static FEATURE_TPM2: [u8; 25] = *b"ukigen-init-feature:tpm2;";
+#[cfg(feature = "fido2")]
+#[used]
+static FEATURE_FIDO2: [u8; 26] = *b"ukigen-init-feature:fido2;";
+#[cfg(feature = "clevis")]
+#[used]
+static FEATURE_CLEVIS: [u8; 27] = *b"ukigen-init-feature:clevis;";
+#[cfg(feature = "network")]
+#[used]
+static FEATURE_NETWORK: [u8; 28] = *b"ukigen-init-feature:network;";
+#[cfg(feature = "ssh")]
+#[used]
+static FEATURE_SSH: [u8; 24] = *b"ukigen-init-feature:ssh;";
+#[cfg(feature = "plymouth")]
+#[used]
+static FEATURE_PLYMOUTH: [u8; 29] = *b"ukigen-init-feature:plymouth;";
+#[cfg(feature = "zfs")]
+#[used]
+static FEATURE_ZFS: [u8; 24] = *b"ukigen-init-feature:zfs;";
+#[cfg(feature = "vconsole")]
+#[used]
+static FEATURE_VCONSOLE: [u8; 29] = *b"ukigen-init-feature:vconsole;";
+#[cfg(feature = "systemd-handoff")]
+#[used]
+static FEATURE_SYSTEMD_HANDOFF: [u8; 36] = *b"ukigen-init-feature:systemd-handoff;";
+
+/// Log once that the image asks for something this build doesn't include.
+fn not_built(what: &str, feature: &str) {
+    warning!("{what} is configured but this ukigen-init was built without the `{feature}` feature; ignoring it");
+}
 use state::{st, NEW_ROOT};
 
 const DEFAULT_INIT: &str = "/sbin/init";
@@ -59,10 +106,14 @@ fn handle_uevent(ev: uevent::UEvent) {
         sync::go(move || handle_block_uevent(&ev));
     } else if ev.get("SUBSYSTEM") == "tpmrm" && ev.action == "add" {
         info!("tpm available: {}", ev.get("DEVNAME"));
+        #[cfg(any(feature = "tpm2", feature = "clevis"))]
         tpm::mark_ready();
     } else if ev.get("SUBSYSTEM") == "net" && ev.action == "add" {
-        let ifname = ev.get("INTERFACE").to_string();
-        sync::go(move || network::initialize_interface(&ifname));
+        #[cfg(feature = "network")]
+        {
+            let ifname = ev.get("INTERFACE").to_string();
+            sync::go(move || network::initialize_interface(&ifname));
+        }
     }
 }
 
@@ -268,7 +319,9 @@ fn switch_root(start: (u64, u64)) -> Result<(), String> {
     if !is_systemd {
         plymouth::quit(); // systemd takes the splash over itself
     }
-    if is_systemd {
+    // systemd as the real init: hand it the initrd timestamp so it knows it was switched
+    // into (optional; systemd boots fine without it)
+    if is_systemd && cfg!(feature = "systemd-handoff") {
         let fd = sys::memfd("systemd-state").map_err(|e| format!("memfd create: {e}"))?;
         let mut f = std::fs::File::from(fd);
         writeln!(f, "initrd-timestamp={} {}", start.0, start.1).map_err(|e| e.to_string())?;
@@ -394,12 +447,21 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     force.extend(extra_force);
     let force_wg = modules::load(&force);
     if s.config.enableplymouth {
-        force_wg.wait(); // DRM drivers are force-loaded for plymouth
-        plymouth::init(true);
+        if cfg!(feature = "plymouth") {
+            force_wg.wait(); // DRM drivers are force-loaded for plymouth
+            plymouth::init(true);
+        } else {
+            not_built("plymouth (enable_plymouth)", "plymouth");
+        }
     }
-    if let Some(vc) = &s.config.virtualconsole {
-        force_wg.wait(); // keyboard/console drivers first
-        vconsole::configure(vc);
+    if let Some(_vc) = &s.config.virtualconsole {
+        #[cfg(feature = "vconsole")]
+        {
+            force_wg.wait(); // keyboard/console drivers first
+            vconsole::configure(_vc);
+        }
+        #[cfg(not(feature = "vconsole"))]
+        not_built("vconsole (keymap/font)", "vconsole");
     }
 
     for by in ["id", "partuuid", "path", "uuid"] {
@@ -407,12 +469,23 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     }
     std::thread::spawn(scan_sys_modaliases);
     sync::go(scan_sys_block);
-    network::scan_existing();
-    if let Some(n) = &s.config.network {
-        ssh::start(n);
+    if let Some(_n) = &s.config.network {
+        #[cfg(feature = "network")]
+        network::scan_existing();
+        #[cfg(not(feature = "network"))]
+        not_built("network", "network");
+        #[cfg(feature = "ssh")]
+        ssh::start(_n);
+        #[cfg(not(feature = "ssh"))]
+        if !_n.ssh_authorized_keys.is_empty() {
+            not_built("SSH remote unlock", "ssh");
+        }
     }
     if s.config.enablezfs {
+        #[cfg(feature = "zfs")]
         zfs::mount_root()?;
+        #[cfg(not(feature = "zfs"))]
+        return Err("ZFS root (enable_zfs) needs ukigen-init built with the `zfs` feature".to_string().into());
     }
 
     let timeout = s.config.mounttimeout;
@@ -423,7 +496,9 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     } else {
         s.root_mounted.wait();
     }
+    #[cfg(feature = "ssh")]
     ssh::shutdown();
+    #[cfg(feature = "network")]
     network::shutdown();
     s.modules.total.wait();
     switch_root(start).map_err(BootError::Msg)

@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 static CONSOLE: Mutex<()> = Mutex::new(());
 
+#[cfg_attr(not(any(feature = "fido2", feature = "ssh")), allow(dead_code))]
 /// A status line (touch prompts etc.): plymouth message when the splash is up.
 pub fn status(msg: &str) {
     if crate::plymouth::enabled() {

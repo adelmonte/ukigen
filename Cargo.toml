@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/pe", "crates/core", "crates/initrd", "crates/luks", "crates/ctap", "bins/ukigen", "bins/ukigen-init", "tests/qemu/testroot"]
+# the UEFI stub is no_std and only builds for *-unknown-uefi: separate workspace
+exclude = ["stub"]
 
 [workspace.package]
 version = "0.1.0"

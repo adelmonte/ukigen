@@ -494,6 +494,48 @@ fn read_file_err(p: &str) -> Result<Vec<u8>, Error> {
     std::fs::read(p).map_err(|e| Error::msg(format!("open {p}: {}", strerror(&e))))
 }
 
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// ukigen-init carries `ukigen-init-feature:<name>;` markers for its optional features.
+/// Warn (never fail: the passphrase still works) when booster.yaml asks for something the
+/// selected init was built without. Other inits (booster's) have no marker and are skipped.
+fn check_init_features(init: &[u8], conf: &GenConfig) {
+    if !contains(init, b"ukigen-init-features;") {
+        return;
+    }
+    let has = |f: &str| contains(init, format!("ukigen-init-feature:{f};").as_bytes());
+    let mut want: Vec<(&str, &str)> = Vec::new();
+    if conf.net_type != NetType::Off {
+        want.push(("network", "network"));
+    }
+    if !conf.ssh_authorized_keys.is_empty() {
+        want.push(("ssh", "network.ssh_*"));
+    }
+    if conf.enable_plymouth {
+        want.push(("plymouth", "enable_plymouth"));
+    }
+    if conf.enable_zfs {
+        want.push(("zfs", "enable_zfs"));
+    }
+    if conf.enable_virtual_console {
+        want.push(("vconsole", "enable_virtual_console"));
+    }
+    if conf.enable_fido2 {
+        want.push(("fido2", "enable_fido2 / crypttab fido2-device"));
+    }
+    for (feature, option) in want {
+        if !has(feature) {
+            let what = if feature == "zfs" { "the image will not boot a ZFS root" } else { "it will be ignored at boot" };
+            warning(&format!(
+                "{option}: {} was built without the `{feature}` feature; {what} (rebuild ukigen with --features {feature})",
+                conf.init_binary
+            ));
+        }
+    }
+}
+
 /// Build the image into `w`. Returns the writer (after compression is finished).
 pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
     let mut img = Image::new(w, &conf.compression, conf.strip)?;
@@ -536,6 +578,7 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         );
         conf.enable_fido2 = true;
     }
+    check_init_features(&init, conf);
     if conf.enable_fido2 {
         // booster's init needs its libfido2 plugin; ukigen-init speaks CTAP2 itself
         let plugin = crate::image::join(&dir(&conf.init_binary), "fido2plugin.so");

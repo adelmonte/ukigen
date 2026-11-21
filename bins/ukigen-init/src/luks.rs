@@ -21,6 +21,7 @@ use crate::{console, modules, sys};
 static PASS_CACHE: Mutex<Vec<Zeroizing<Vec<u8>>>> = Mutex::new(Vec::new());
 static KEYBOARD: Mutex<()> = Mutex::new(());
 
+#[cfg_attr(not(any(feature = "tpm2", feature = "fido2")), allow(dead_code))]
 /// Serializes everything that reads from the keyboard (passphrases, PINs).
 pub fn keyboard_lock() -> std::sync::MutexGuard<'static, ()> {
     KEYBOARD.lock().unwrap()

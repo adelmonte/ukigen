@@ -240,7 +240,7 @@ pub fn parse_reply(b: &[u8]) -> Option<Reply> {
             54 if len == 4 => r.server = Some(ip4(v)),
             1 if len == 4 => r.mask = Some(ip4(v)),
             3 if len >= 4 => r.router = Some(ip4(v)),
-            6 => r.dns = v.chunks_exact(4).map(ip4).collect(),
+            6 => r.dns = v.as_chunks::<4>().0.iter().map(|c| ip4(c)).collect(),
             _ => {}
         }
         i += 2 + len;

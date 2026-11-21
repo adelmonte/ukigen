@@ -101,6 +101,7 @@ pub fn fixed_str(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
+#[cfg_attr(not(any(feature = "tpm2", feature = "fido2", feature = "clevis")), allow(dead_code))]
 /// Standard base64 with padding (systemd encodes token secrets this way).
 pub fn base64_encode(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -115,8 +116,9 @@ pub fn base64_encode(b: &[u8]) -> String {
     o
 }
 
+#[cfg(feature = "tpm2")]
 pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()

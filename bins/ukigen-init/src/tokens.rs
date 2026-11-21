@@ -12,19 +12,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "tpm2")]
 use serde_json::Value;
-use ukigen_luks::{b64decode, Device, Token, Volume};
+#[cfg(feature = "tpm2")]
+use ukigen_luks::b64decode;
+use ukigen_luks::{Device, Token, Volume};
 use zeroize::Zeroizing;
 
 use crate::log::{info, warning};
 use crate::luks::try_slots;
 use crate::mapping::LuksMapping;
 use crate::state::st;
+#[cfg(feature = "tpm2")]
 use crate::tpm;
 
 pub enum TokenError {
     /// Intentional fallback (user skipped, unsupported, wrong device...): log at info.
     Skip(String),
+    #[cfg_attr(not(any(feature = "tpm2", feature = "fido2", feature = "clevis")), allow(dead_code))]
     Fail(String),
 }
 
@@ -78,11 +83,13 @@ fn effective_token_timeout(m: &LuksMapping, serial: &[&Token]) -> Duration {
     m.token_timeout
 }
 
+#[cfg(feature = "tpm2")]
 fn b64(v: &Value) -> Result<Vec<u8>, String> {
     b64decode(v.as_str().unwrap_or("")).map_err(|e| e.to_string())
 }
 
 /// systemd-tpm2: unseal the secret; systemd uses base64(secret) as the LUKS passphrase.
+#[cfg(feature = "tpm2")]
 fn tpm2_password(t: &Token, name: &str, cancel: &AtomicBool) -> Result<Zeroizing<Vec<u8>>, TokenError> {
     let p = &t.payload;
     if !p["tpm2_pubkey"].is_null() || !p["tpm2_pcrlock"].is_null() {
@@ -148,11 +155,26 @@ fn tpm2_password(t: &Token, name: &str, cancel: &AtomicBool) -> Result<Zeroizing
     Err(TokenError::Fail("TPM2 PIN incorrect".into()))
 }
 
+#[cfg(not(all(feature = "tpm2", feature = "fido2", feature = "clevis")))]
+fn not_built(feature: &str) -> Result<Zeroizing<Vec<u8>>, TokenError> {
+    Err(TokenError::Skip(format!("this ukigen-init was built without the `{feature}` feature; use the passphrase")))
+}
+
+#[allow(unused_variables)]
 fn token_password(t: &Token, name: &str, cancel: &AtomicBool, version: u16) -> Result<Zeroizing<Vec<u8>>, TokenError> {
     match t.kind.as_str() {
+        #[cfg(feature = "tpm2")]
         "systemd-tpm2" => tpm2_password(t, name, cancel),
+        #[cfg(feature = "fido2")]
         "systemd-fido2" => crate::fido2::token_password(t, name, cancel),
+        #[cfg(feature = "clevis")]
         "clevis" => crate::clevis::token_password(t, version, cancel),
+        #[cfg(not(feature = "tpm2"))]
+        "systemd-tpm2" => not_built("tpm2"),
+        #[cfg(not(feature = "fido2"))]
+        "systemd-fido2" => not_built("fido2"),
+        #[cfg(not(feature = "clevis"))]
+        "clevis" => not_built("clevis"),
         k => Err(TokenError::Skip(format!("token #{} has unknown type: {k}", t.id))),
     }
 }
@@ -165,6 +187,7 @@ type Offer = (Zeroizing<Vec<u8>>, Reply);
 static PENDING: std::sync::Mutex<Vec<(u64, String, mpsc::Sender<Offer>)>> = std::sync::Mutex::new(Vec::new());
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[cfg_attr(not(feature = "ssh"), allow(dead_code))]
 /// Names of devices currently waiting for a passphrase.
 pub fn pending_names() -> Vec<String> {
     let mut v: Vec<String> = PENDING.lock().unwrap().iter().map(|(_, n, _)| n.clone()).collect();
@@ -172,6 +195,7 @@ pub fn pending_names() -> Vec<String> {
     v
 }
 
+#[cfg_attr(not(feature = "ssh"), allow(dead_code))]
 /// Offer a passphrase to every waiting device; returns the names it unlocked.
 pub fn submit_passphrase(pass: &[u8]) -> Vec<String> {
     let targets: Vec<mpsc::Sender<Offer>> = PENDING.lock().unwrap().iter().map(|(_, _, t)| t.clone()).collect();
@@ -196,6 +220,7 @@ pub fn submit_passphrase(pass: &[u8]) -> Vec<String> {
 }
 
 /// Worker: try passphrases offered from outside (SSH) until cancelled.
+#[cfg_attr(not(feature = "ssh"), allow(dead_code))]
 fn remote_worker(d: &Device, slots: &[i32], name: &str, cancel: &AtomicBool) -> Option<Volume> {
     let (tx, rx) = mpsc::channel::<Offer>();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -344,6 +369,7 @@ where
         }
         // phase 2: keyfile / keyboard (and SSH, when enabled) join the race
         if result.is_none() {
+            #[cfg(feature = "ssh")]
             if crate::ssh::enabled() {
                 let (tx, cancel, pw_slots) = (tx.clone(), &cancel, &pw_slots);
                 workers += 1;

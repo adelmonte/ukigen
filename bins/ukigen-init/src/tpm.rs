@@ -217,6 +217,7 @@ impl Tpm {
     }
 }
 
+#[cfg(feature = "tpm2")]
 /// systemd-tpm2 token parameters (after base64/hex decoding).
 pub struct SealedToken {
     pub private: Vec<u8>,
@@ -227,6 +228,7 @@ pub struct SealedToken {
     pub srk_handle: Option<u32>,
 }
 
+#[cfg(feature = "tpm2")]
 pub fn parse_blob(blob: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     let n1 = u16::from_be_bytes(blob.get(..2).ok_or("invalid TPM2 blob: missing private section size")?.try_into().unwrap()) as usize;
     let private = blob.get(2..2 + n1).ok_or("invalid TPM2 blob: truncated private section")?.to_vec();
@@ -237,6 +239,7 @@ pub fn parse_blob(blob: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
 }
 
 /// SRK handle from systemd's IESYS-serialized tpm2_srk (default 0x81000001).
+#[cfg(feature = "tpm2")]
 /// Older systemd stores an IESYS blob (magic "iesy", handle at 6..10); newer releases
 /// (e.g. 262) start with the persistent handle itself (0x81xxxxxx).
 pub fn srk_handle(srk: &[u8]) -> u32 {
@@ -261,9 +264,13 @@ fn sha256_auth(input: &[u8]) -> Zeroizing<Vec<u8>> {
     h
 }
 
+#[cfg(feature = "tpm2")]
+type PinKeys = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+#[cfg(feature = "tpm2")]
 /// systemd >= 257 PIN tokens: Argon2id-hardened PIN. Returns (authValue, key1); after
 /// unsealing, the LUKS passphrase is base64(HKDF(key1, salt = unsealed)).
-pub fn argon2id_pin(pin: &[u8], salt: &[u8], memcost_bytes: u64, iterations: u32, lanes: u32) -> Result<(Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>), String> {
+pub fn argon2id_pin(pin: &[u8], salt: &[u8], memcost_bytes: u64, iterations: u32, lanes: u32) -> Result<PinKeys, String> {
     let mut d = Zeroizing::new([0u8; 64]);
     let kib = u32::try_from(memcost_bytes / 1024).map_err(|_| "Argon2id memory cost too large".to_string())?;
     ukigen_luks::crypto::argon2(true, pin, salt, iterations, kib, lanes, &mut d[..]).map_err(|e| e.to_string())?;
@@ -271,6 +278,7 @@ pub fn argon2id_pin(pin: &[u8], salt: &[u8], memcost_bytes: u64, iterations: u32
     Ok((sha256_auth(b64.as_bytes()), Zeroizing::new(d[..32].to_vec())))
 }
 
+#[cfg(feature = "tpm2")]
 /// HKDF-SHA256 with one output block (32 bytes), info "systemd-tpm2-argon2id-lock".
 pub fn argon2id_volume_key(key1: &[u8], unsealed: &[u8]) -> Zeroizing<Vec<u8>> {
     use hmac::{Hmac, Mac};
@@ -284,6 +292,7 @@ pub fn argon2id_volume_key(key1: &[u8], unsealed: &[u8]) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(exp.finalize().into_bytes().to_vec())
 }
 
+#[cfg(feature = "tpm2")]
 /// systemd's PIN -> authValue: sha256(pin) or sha256(base64(pbkdf2(pin, salt))) with trailing zeros cut.
 pub fn pin_auth(pin: &[u8], salt: &[u8]) -> Zeroizing<Vec<u8>> {
     let input: Zeroizing<Vec<u8>> = if salt.is_empty() {
@@ -296,6 +305,7 @@ pub fn pin_auth(pin: &[u8], salt: &[u8]) -> Zeroizing<Vec<u8>> {
     sha256_auth(&input)
 }
 
+#[cfg(feature = "tpm2")]
 /// Unseal the token secret. `auth` is the PIN-derived authValue (None without PIN).
 pub fn unseal(t: &SealedToken, auth: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>, String> {
     if !wait_ready(Duration::from_secs(3)) {
@@ -334,10 +344,8 @@ pub fn unseal(t: &SealedToken, auth: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>
                 }
             }
         };
-        if obj.is_err() {
-            if let Some(h) = created {
-                tpm.flush(h);
-            }
+        if let (Err(_), Some(h)) = (&obj, created) {
+            tpm.flush(h);
         }
         let obj = obj.map_err(|e| format!("unable to load data: {e}"))?;
         let out = tpm.unseal(obj, session, auth.unwrap_or(&[])).map_err(|e| format!("unable to unseal data: {e}"));

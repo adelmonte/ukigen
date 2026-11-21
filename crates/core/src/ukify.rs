@@ -10,7 +10,12 @@ use sha2::{Digest, Sha256};
 use ukigen_pe::{Data, NewSection, Pe};
 
 use crate::sections::{self, ADDON_SBAT, STUB_SBAT};
-use crate::{decompress, measure, uname, util};
+#[cfg(feature = "systemd")]
+use crate::measure;
+use crate::{decompress, uname, util};
+
+#[cfg(not(feature = "systemd"))]
+const NO_SYSTEMD: &str = "built without the `systemd` feature";
 
 pub const VERSION: &str = concat!("ukigen ", env!("CARGO_PKG_VERSION"));
 const CONFIG_DIRS: [&str; 4] = [
@@ -1017,6 +1022,10 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     if c.pcrsig.is_some() != c.join_pcrsig.is_some() {
         return Err(fail(if c.pcrsig.is_some() { "--pcrsig requires --join-pcrsig" } else { "--join-pcrsig requires --pcrsig" }));
     }
+    #[cfg(not(feature = "systemd"))]
+    if c.measure || c.policy_digest || c.sign_initrd_pcrs || n_priv.is_some_and(|n| n > 0) || n_pub.is_some() || n_cert.is_some() || c.pcrsig.is_some() {
+        return Err(fail(format!("PCR measurement/signing (systemd-measure) is not available: ukigen was {NO_SYSTEMD}")));
+    }
 
     c.cmdline = match resolve_at(ns.get("cmdline")) {
         Some(Content::Text(t)) => Some(Content::Text(
@@ -1090,6 +1099,10 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
                 c.signtool = Some("pesign".into());
             }
         }
+    }
+    #[cfg(not(feature = "systemd"))]
+    if c.signtool.as_deref() == Some("systemd-sbsign") {
+        return Err(fail(format!("--signtool=systemd-sbsign is not available: ukigen was {NO_SYSTEMD}; use sbsign or pesign")));
     }
     if c.signing_provider.is_some() && c.signtool.as_deref() != Some("systemd-sbsign") {
         return Err(fail(
@@ -1170,14 +1183,12 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
 
 pub fn default_stub(efi_arch: &str, linux: bool) -> PathBuf {
     let kind = if linux { "linux" } else { "addon" };
-    let sd = PathBuf::from(format!(
-        "/usr/lib/systemd/boot/efi/{kind}{efi_arch}.efi.stub"
-    ));
-    if sd.exists() {
-        return sd;
-    }
+    // ukigen's own stub first (no systemd needed), then systemd-stub
     let ours = PathBuf::from(format!("/usr/lib/ukigen/{kind}{efi_arch}.efi.stub"));
-    if ours.exists() { ours } else { sd }
+    if ours.exists() {
+        return ours;
+    }
+    PathBuf::from(format!("/usr/lib/systemd/boot/efi/{kind}{efi_arch}.efi.stub"))
 }
 
 /// Loaded bytes: mmapped file or owned buffer.
@@ -1772,6 +1783,24 @@ fn env_id(text: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix("ID=")).map(|v| v.trim().trim_matches(['"', '\'']).to_string())
 }
 
+#[cfg(not(feature = "systemd"))]
+fn derive_pcrpkey(_: &Config) -> Result<Option<String>, Fail> {
+    Ok(None)
+}
+#[cfg(not(feature = "systemd"))]
+fn measure_and_sign(_: &Config, _: &mut Vec<Sec>, _: usize, _: (usize, usize), _: bool) -> Result<String, Fail> {
+    Ok(String::new())
+}
+#[cfg(not(feature = "systemd"))]
+fn join_pcrsig(_: &Config, _: &Path, _: &str, _: &Path) -> Result<PathBuf, Fail> {
+    Err(fail(NO_SYSTEMD))
+}
+#[cfg(not(feature = "systemd"))]
+fn genkey(_: &Config) -> Result<(), Fail> {
+    Err(fail(format!("genkey is not available: ukigen was {NO_SYSTEMD} (use openssl to make keys)")))
+}
+
+#[cfg(feature = "systemd")]
 /// .pcrpkey content when not given: the single public key/certificate, else derived from
 /// the single private key (what `systemd-keyutil extract-public` prints).
 fn derive_pcrpkey(c: &Config) -> Result<Option<String>, Fail> {
@@ -1788,8 +1817,10 @@ fn derive_pcrpkey(c: &Config) -> Result<Option<String>, Fail> {
     Ok(None)
 }
 
+#[cfg(feature = "systemd")]
 const MEASURED: [&str; 12] = [".osrel", ".cmdline", ".dtb", ".dtbauto", ".hwids", ".uname", ".splash", ".pcrpkey", ".linux", ".initrd", ".ucode", ".profile"];
 
+#[cfg(feature = "systemd")]
 /// Port of ukify's call_systemd_measure: --measure / --policy-digest output and .pcrsig.
 fn measure_and_sign(c: &Config, secs: &mut Vec<Sec>, profile_start: usize, extras: (usize, usize), has_linux: bool) -> Result<String, Fail> {
     let is_measured = |i: usize, name: &str| {
@@ -1924,6 +1955,11 @@ fn measure_and_sign(c: &Config, secs: &mut Vec<Sec>, profile_start: usize, extra
     Ok(combined)
 }
 
+#[cfg(not(feature = "systemd"))]
+fn merge_sig_json(_: &[serde_json::Value]) -> String {
+    unreachable!("no PCR signatures without the systemd feature")
+}
+#[cfg(feature = "systemd")]
 fn merge_sig_json(parts: &[serde_json::Value]) -> String {
     let mut groups: Vec<std::collections::BTreeMap<&'static str, Vec<serde_json::Value>>> = Vec::new();
     for p in parts {
@@ -1938,6 +1974,7 @@ fn merge_sig_json(parts: &[serde_json::Value]) -> String {
     measure::combine(&groups)
 }
 
+#[cfg(feature = "systemd")]
 /// --pcrsig + --join-pcrsig: put offline signatures into an existing UKI's .pcrsig.
 fn join_pcrsig(c: &Config, uki: &Path, sigs: &str, output: &Path) -> Result<PathBuf, Fail> {
     let b = load(uki)?;
@@ -2012,6 +2049,7 @@ fn check_keys_nonexistent(c: &Config) -> Result<(), Fail> {
     Ok(())
 }
 
+#[cfg(feature = "systemd")]
 fn write_private(path: &str, data: &[u8]) -> Result<(), Fail> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -2020,10 +2058,12 @@ fn write_private(path: &str, data: &[u8]) -> Result<(), Fail> {
     Ok(())
 }
 
+#[cfg(feature = "systemd")]
 fn rsa2048() -> Result<rsa::RsaPrivateKey, Fail> {
     rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).map_err(|e| fail(format!("RSA key generation: {e}")))
 }
 
+#[cfg(feature = "systemd")]
 fn genkey(c: &Config) -> Result<(), Fail> {
     use rsa::pkcs1::EncodeRsaPrivateKey;
     use spki::EncodePublicKey;
@@ -2071,6 +2111,7 @@ fn genkey(c: &Config) -> Result<(), Fail> {
     Ok(())
 }
 
+#[cfg(feature = "systemd")]
 /// Self-signed X.509 like ukify's: CN only, random serial, BasicConstraints ca=false (critical).
 fn self_signed_cert(key: &rsa::RsaPrivateKey, cn: &str, days: u64) -> Result<String, Fail> {
     use std::str::FromStr;

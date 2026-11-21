@@ -168,6 +168,8 @@ pub fn detect_esp(cfg: Option<&str>) -> Result<PathBuf, String> {
     if let Some(e) = cfg.filter(|e| *e != "auto") {
         return Ok(PathBuf::from(e));
     }
+    // systemd-boot users: ask bootctl (optional; the mount scan below finds the ESP too)
+    #[cfg(feature = "systemd")]
     if let Ok(o) = std::process::Command::new("bootctl")
         .arg("--print-esp-path")
         .output()

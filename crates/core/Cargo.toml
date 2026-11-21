@@ -15,9 +15,14 @@ lz4_flex = { version = "0.11", default-features = false, features = ["frame", "s
 lzma-rs = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha1 = "0.10"
-rsa = { version = "0.9", default-features = false, features = ["std", "pem", "sha2", "u64_digit"] }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "pem", "std"] }
-x509-cert = { version = "0.2", default-features = false, features = ["pem", "builder", "hazmat"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
-spki = { version = "0.7", features = ["pem", "std"] }
+sha1 = { version = "0.10", optional = true }
+rsa = { version = "0.9", default-features = false, features = ["std", "pem", "sha2", "u64_digit"], optional = true }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "pem", "std"], optional = true }
+x509-cert = { version = "0.2", default-features = false, features = ["pem", "builder", "hazmat"], optional = true }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+spki = { version = "0.7", features = ["pem", "std"], optional = true }
+
+[features]
+default = []
+# systemd-only ukify features: PCR 11 measure/sign (systemd-measure), genkey, systemd-sbsign
+systemd = ["dep:sha1", "dep:rsa", "dep:p256", "dep:x509-cert", "dep:rand_core", "dep:spki"]

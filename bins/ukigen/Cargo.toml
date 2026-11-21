@@ -10,3 +10,8 @@ ukigen-initrd.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 memmap2.workspace = true
+
+[features]
+default = []
+# PCR signing, genkey, systemd-sbsign and `bootctl` ESP lookup
+systemd = ["ukigen-core/systemd"]

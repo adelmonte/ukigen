@@ -9,7 +9,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 QEMU=${QEMU:-qemu-system-x86_64}
 KVER=$(ls "$KROOT/usr/lib/modules" | head -1)
 MODS=$KROOT/usr/lib/modules/$KVER
-INIT=$REPO/target/x86_64-unknown-linux-musl/release/ukigen-init
+INIT=${INIT:-$REPO/target/x86_64-unknown-linux-musl/release/ukigen-init}  # override to test a feature build
 TESTROOT=$REPO/target/x86_64-unknown-linux-musl/release/ukigen-testroot
 UKIGEN=$REPO/target/release/ukigen
 mkdir -p "$W" && cd "$W" || exit 1
