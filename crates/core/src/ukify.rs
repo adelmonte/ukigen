@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use ukigen_pe::{Data, NewSection, Pe};
 
 use crate::sections::{self, ADDON_SBAT, STUB_SBAT};
-use crate::{decompress, uname, util};
+use crate::{decompress, measure, uname, util};
 
 pub const VERSION: &str = concat!("ukigen ", env!("CARGO_PKG_VERSION"));
 const CONFIG_DIRS: [&str; 4] = [
@@ -848,6 +848,18 @@ pub struct Config {
     pub cmdline: Option<Content>,
     pub sbat: Vec<String>,
     pub pcrpkey: Option<PathBuf>,
+    pub pcr_private_keys: Vec<String>,
+    pub pcr_public_keys: Option<Vec<String>>,
+    pub pcr_certificates: Option<Vec<String>>,
+    pub phase_groups: Option<Vec<Vec<String>>>,
+    pub policyrefs: Option<Vec<String>>,
+    pub pcr_banks: Vec<String>,
+    pub measure: bool,
+    pub policy_digest: bool,
+    pub sign_initrd_pcrs: bool,
+    pub sign_profiles: Vec<String>,
+    pub pcrsig: Option<String>,
+    pub join_pcrsig: Option<PathBuf>,
     pub sections: Vec<String>,
     pub profile: Option<String>,
     pub join_profiles: Vec<PathBuf>,
@@ -857,6 +869,8 @@ pub struct Config {
     pub sb_key: Option<String>,
     pub sb_cert: Option<String>,
     pub sb_cert_name: Option<String>,
+    pub sb_cert_common_name: Option<String>,
+    pub sb_cert_validity: u64,
     pub sb_certdir: String,
     pub signing_engine: Option<String>,
     pub signing_provider: Option<String>,
@@ -920,21 +934,88 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
         c.verb = "build".into();
     }
 
-    let pcr_used = ns.has_list("pcr_private_keys")
-        || ns.has_list("pcr_public_keys")
-        || ns.has_list("pcr_certificates")
-        || ns.has_list("phase_path_groups")
-        || ns.has_list("policyrefs")
-        || ns.get("pcrsig").is_some()
-        || ns.get("join_pcrsig").is_some()
-        || ns.flag("measure") == Some(true)
-        || ns.flag("policy_digest") == Some(true)
-        || ns.flag("sign_initrd_pcrs") == Some(true)
-        || ns.has_list("sign_profiles");
-    if pcr_used {
-        return Err(fail(
-            "PCR measurement/signing (--measure, --policy-digest, --pcr-*, --phases, --pcrsig) is not supported in this version of ukigen",
-        ));
+    // PCR signing options (validated like ukify's finalize_options)
+    let opt_list = |k: &str| ns.has_list(k).then(|| ns.list(k).to_vec());
+    c.pcr_private_keys = ns.list("pcr_private_keys").to_vec();
+    c.pcr_public_keys = opt_list("pcr_public_keys");
+    c.pcr_certificates = opt_list("pcr_certificates");
+    c.policyrefs = opt_list("policyrefs");
+    c.measure = ns.flag("measure").unwrap_or(false);
+    c.policy_digest = ns.flag("policy_digest").unwrap_or(false);
+    c.sign_initrd_pcrs = ns.flag("sign_initrd_pcrs").unwrap_or(false);
+    c.sign_profiles = ns.list("sign_profiles").to_vec();
+    if let Some(groups) = opt_list("phase_path_groups") {
+        let known = ["enter-initrd", "leave-initrd", "sysinit", "ready", "shutdown", "final"];
+        let mut out = Vec::new();
+        for g in groups {
+            let paths: Vec<String> = g.trim().trim_end_matches(',').split([',', ' ', '\t']).filter(|p| !p.is_empty()).map(String::from).collect();
+            for path in &paths {
+                if let Some(ph) = path.split(':').find(|ph| !known.contains(ph)) {
+                    return Err(usage(format!("argument --phases: Unknown boot phase '{ph}' (path='{path}')")));
+                }
+            }
+            out.push(paths);
+        }
+        c.phase_groups = Some(out);
+    }
+    if let Some(b) = ns.get("pcr_banks") {
+        let b = b.trim().trim_end_matches(',').trim_end();
+        if !b.is_empty() {
+            let v: Vec<String> = b.split(|ch: char| ch == ',' || ch.is_whitespace()).map(|x| x.trim().to_string()).collect();
+            if v.iter().any(|x| x.is_empty()) && !b.contains(", ") {
+                return Err(usage(format!("argument --pcr-banks: Empty entry in PCR bank list '{b}'")));
+            }
+            c.pcr_banks = v.into_iter().filter(|x| !x.is_empty()).collect();
+        }
+    }
+    let n_cert = c.pcr_certificates.as_ref().map(Vec::len);
+    let n_pub = c.pcr_public_keys.as_ref().map(Vec::len);
+    let n_priv = ns.has_list("pcr_private_keys").then(|| c.pcr_private_keys.len());
+    let n_phase = c.phase_groups.as_ref().map(Vec::len);
+    let n_ref = c.policyrefs.as_ref().map(Vec::len);
+    if c.policy_digest && n_priv.is_some() {
+        return Err(fail("--pcr-private-key= cannot be specified with --policy-digest"));
+    }
+    if c.policy_digest && n_pub != Some(1) && n_cert != Some(1) {
+        return Err(fail("--policy-digest requires exactly one --pcr-public-key= or --pcr-certificate="));
+    }
+    if n_pub.is_some() && n_priv.is_some() && n_pub != n_priv {
+        return Err(fail("--pcr-public-key= specifications must match --pcr-private-key="));
+    }
+    if n_cert.is_some() && n_priv.is_some() && n_cert != n_priv {
+        return Err(fail("--pcr-certificate= specifications must match --pcr-private-key="));
+    }
+    if n_pub.is_some() && n_cert.is_some() {
+        return Err(fail("--pcr-public-key= and --pcr-certificate= cannot be used at the same time"));
+    }
+    if c.policy_digest {
+        if n_phase.is_some() && n_ref.is_some() && n_phase != n_ref {
+            return Err(fail("--phases= specifications must match --policyref= with --policy-digest"));
+        }
+    } else {
+        if n_phase.is_some() && n_phase != n_priv {
+            return Err(fail("--phases= specifications must match --pcr-private-key="));
+        }
+        if n_ref.is_some() && n_ref != n_priv {
+            return Err(fail("--policyref= specifications must match --pcr-private-key="));
+        }
+    }
+    if c.sign_initrd_pcrs && !(n_priv.is_some_and(|n| n > 0) || c.policy_digest) {
+        return Err(fail("--sign-initrd-pcrs requires --pcr-private-key= or --policy-digest"));
+    }
+    if (ns.get("signing_engine").is_some() || ns.get("signing_provider").is_some() || ns.get("certificate_provider").is_some())
+        && (n_priv.is_some() || c.policy_digest)
+    {
+        return Err(fail("OpenSSL engines/providers are not supported for PCR signing in ukigen; use PEM key files"));
+    }
+    c.join_pcrsig = ns.get("join_pcrsig").map(PathBuf::from);
+    c.pcrsig = match resolve_at(ns.get("pcrsig")) {
+        Some(Content::File(f)) => Some(std::fs::read_to_string(&f).map_err(|e| fail(format!("{}: {e}", f.display())))?),
+        Some(Content::Text(t)) => Some(t),
+        _ => None,
+    };
+    if c.pcrsig.is_some() != c.join_pcrsig.is_some() {
+        return Err(fail(if c.pcrsig.is_some() { "--pcrsig requires --join-pcrsig" } else { "--join-pcrsig requires --pcrsig" }));
     }
 
     c.cmdline = match resolve_at(ns.get("cmdline")) {
@@ -970,6 +1051,11 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     c.sb_key = ns.get("sb_key").map(String::from);
     c.sb_cert = ns.get("sb_cert").map(String::from);
     c.sb_cert_name = ns.get("sb_cert_name").map(String::from);
+    c.sb_cert_common_name = ns.get("sb_cert_common_name").map(String::from);
+    c.sb_cert_validity = match ns.get("sb_cert_validity") {
+        Some(v) => v.parse().map_err(|_| usage(format!("argument --secureboot-certificate-validity: invalid int value: '{v}'")))?,
+        None => 3650,
+    };
     if c.signing_engine.is_some() && c.signing_provider.is_some() {
         return Err(fail(
             "Only one of --signing-engine= and --signing-provider= may be specified",
@@ -1044,6 +1130,26 @@ pub fn finalize(mut ns: Ns) -> Result<Config, Fail> {
     c.sections = ns.list("sections").to_vec();
     c.tools = ns.list("tools").iter().map(|s| p(s)).collect();
     c.output = ns.get("output").map(p);
+    if c.pcrsig.is_some()
+        && (c.linux.is_some()
+            || !c.initrd.is_empty()
+            || c.profile.is_some()
+            || !c.join_profiles.is_empty()
+            || c.microcode.is_some()
+            || !c.sbat.is_empty()
+            || c.uname.is_some()
+            || ns.get("os_release").is_some()
+            || c.cmdline.is_some()
+            || c.hwids.is_some()
+            || c.splash.is_some()
+            || c.devicetree.is_some()
+            || !c.devicetree_auto.is_empty()
+            || !c.pcr_private_keys.is_empty()
+            || c.pcr_public_keys.is_some()
+            || c.pcr_certificates.is_some())
+    {
+        return Err(fail("--pcrsig and --join-pcrsig cannot be used with other sections"));
+    }
     if c.verb == "build" && c.output.is_none() {
         let Some(l) = &c.linux else {
             return Err(fail("--output= must be specified when building a PE addon"));
@@ -1358,6 +1464,9 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         c.uname = uname::scrape(lb.bytes(), true);
     }
 
+    if let (Some(sigs), Some(uki)) = (c.pcrsig.clone(), c.join_pcrsig.clone()) {
+        return join_pcrsig(c, &uki, &sigs, &output);
+    }
     let stub_path = c.stub.clone().expect("stub");
     let stub = load(&stub_path)?;
     let initrd = match (join_initrds(&c.initrd)?, c.initrd_mem.take()) {
@@ -1444,11 +1553,11 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         ".splash",
         c.splash.as_deref().map(load).transpose()?,
     )?;
-    push(
-        &mut secs,
-        ".pcrpkey",
-        c.pcrpkey.as_deref().map(load).transpose()?,
-    )?;
+    let pcrpkey: Option<Blob> = match &c.pcrpkey {
+        Some(p) => Some(load(p)?),
+        None => derive_pcrpkey(c)?.map(|pem| Blob::Vec(pem.into_bytes())),
+    };
+    push(&mut secs, ".pcrpkey", pcrpkey)?;
     let linux_path = linux.as_ref().map(|(p, _)| p.clone());
     let linux_blob = linux.map(|(_, b)| b);
     // remember where .linux lands: its .sbat is merged from the section list below
@@ -1472,6 +1581,8 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         c.microcode.as_deref().map(load).transpose()?,
     )?;
 
+    // --section extras are not measured (systemd-measure doesn't know them)
+    let n_unmeasured_start = (secs.len(), secs.len() + c.sections.len());
     for spec in &c.sections {
         let mut it = spec.split(':');
         let (name, contents) = match (it.next(), it.next(), it.next()) {
@@ -1541,6 +1652,13 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         )?;
     }
 
+    // PCR measurement and signing (base profile)
+    let mut combined_sigs = String::from("{}");
+    let sign_this = |profile: Option<&str>| c.sign_profiles.is_empty() || profile.and_then(env_id).is_some_and(|id| c.sign_profiles.contains(&id));
+    if c.pcrsig.is_none() && (!c.join_profiles.is_empty() || c.profile.is_none()) && sign_this(c.profile.as_deref()) {
+        combined_sigs = measure_and_sign(c, &mut secs, 0, n_unmeasured_start, linux_idx.is_some())?;
+    }
+
     // Additional profiles
     let mut to_import = vec![
         ".linux", ".osrel", ".cmdline", ".initrd", ".efifw", ".ucode", ".splash", ".dtb", ".uname",
@@ -1550,6 +1668,7 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         to_import.retain(|n| *n != ".osrel");
     }
     for prof in &c.join_profiles {
+        let prev_len = secs.len();
         let b = load(prof)?;
         let pe = Pe::parse(b.bytes()).map_err(|e| fail(format!("{}: {e}", prof.display())))?;
         let names: Vec<&str> = pe
@@ -1597,6 +1716,19 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
                 },
             )?;
         }
+        if !c.sign_profiles.is_empty() {
+            let id = secs[prev_len..].iter().find(|s| s.name == ".profile").and_then(|s| env_id(&String::from_utf8_lossy(s.blob.bytes())));
+            if !id.as_ref().is_some_and(|i| c.sign_profiles.contains(i)) {
+                eprintln!("Not signing expected PCR measurements for \"{}\" profile", id.unwrap_or_default());
+                continue;
+            }
+        }
+        let sigs = measure_and_sign(c, &mut secs, prev_len, n_unmeasured_start, linux_idx.is_some())?;
+        if sigs != "{}" && !sigs.is_empty() {
+            let a: serde_json::Value = serde_json::from_str(&combined_sigs).unwrap_or_default();
+            let b: serde_json::Value = serde_json::from_str(&sigs).unwrap_or_default();
+            combined_sigs = merge_sig_json(&[a, b]);
+        }
     }
     let unsigned_out = if sign_args { tmpdir.path().join("uki") } else { output.clone() };
     let new: Vec<NewSection> = secs
@@ -1623,6 +1755,9 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         }
         r?;
     }
+    if c.policy_digest {
+        println!("{combined_sigs}");
+    }
     if !c.quiet {
         eprintln!(
             "Wrote {} {}",
@@ -1631,6 +1766,330 @@ pub fn make_uki(c: &mut Config) -> Result<PathBuf, Fail> {
         );
     }
     Ok(output)
+}
+
+fn env_id(text: &str) -> Option<String> {
+    text.lines().find_map(|l| l.strip_prefix("ID=")).map(|v| v.trim().trim_matches(['"', '\'']).to_string())
+}
+
+/// .pcrpkey content when not given: the single public key/certificate, else derived from
+/// the single private key (what `systemd-keyutil extract-public` prints).
+fn derive_pcrpkey(c: &Config) -> Result<Option<String>, Fail> {
+    let read = |p: &str| std::fs::read_to_string(p).map_err(|e| fail(format!("{p}: {e}")));
+    if let Some([p]) = c.pcr_public_keys.as_deref() {
+        return Ok(Some(read(p)?));
+    }
+    if let Some([p]) = c.pcr_certificates.as_deref() {
+        return Ok(Some(measure::load_public_key(&read(p)?).map_err(fail)?.pem()));
+    }
+    if let [p] = c.pcr_private_keys.as_slice() {
+        return Ok(Some(measure::load_private_key(&read(p)?).map_err(fail)?.public().pem()));
+    }
+    Ok(None)
+}
+
+const MEASURED: [&str; 12] = [".osrel", ".cmdline", ".dtb", ".dtbauto", ".hwids", ".uname", ".splash", ".pcrpkey", ".linux", ".initrd", ".ucode", ".profile"];
+
+/// Port of ukify's call_systemd_measure: --measure / --policy-digest output and .pcrsig.
+fn measure_and_sign(c: &Config, secs: &mut Vec<Sec>, profile_start: usize, extras: (usize, usize), has_linux: bool) -> Result<String, Fail> {
+    let is_measured = |i: usize, name: &str| {
+        if i >= profile_start && profile_start > 0 {
+            return true; // imported profile sections
+        }
+        if (extras.0..extras.1).contains(&i) {
+            return false;
+        }
+        MEASURED.contains(&name) || (name == ".sbat" && has_linux)
+    };
+    // unique sections to measure (later duplicates replace earlier ones, like a dict)
+    let mut unique: Vec<(String, usize)> = Vec::new();
+    for (i, sct) in secs.iter().enumerate().skip(profile_start) {
+        if sct.name == ".dtbauto" || !is_measured(i, &sct.name) {
+            continue;
+        }
+        match unique.iter_mut().find(|(n, _)| *n == sct.name) {
+            Some(e) => e.1 = i,
+            None => unique.push((sct.name.clone(), i)),
+        }
+    }
+    if profile_start != 0 {
+        for (i, sct) in secs.iter().enumerate() {
+            if sct.name == ".profile" {
+                break;
+            }
+            if is_measured(i, &sct.name) && sct.name != ".dtbauto" && !unique.iter().any(|(n, _)| *n == sct.name) {
+                unique.push((sct.name.clone(), i));
+            }
+        }
+    }
+    let dtbautos: Vec<Option<usize>> = {
+        let v: Vec<usize> = (profile_start..secs.len()).filter(|&i| secs[i].name == ".dtbauto").collect();
+        if v.is_empty() { vec![None] } else { v.into_iter().map(Some).collect() }
+    };
+    let banks = measure::normalize_banks(&c.pcr_banks).map_err(fail)?;
+    let mut combined = String::new();
+    let mut new_pcrsig: Option<String> = None;
+
+    if c.measure || c.policy_digest {
+        let mut groups = Vec::new();
+        for d in &dtbautos {
+            let mut to: Vec<(&str, &[u8])> = unique.iter().map(|(n, i)| (n.as_str(), secs[*i].blob.bytes())).collect();
+            if let Some(di) = d {
+                to.push((".dtbauto", secs[*di].blob.bytes()));
+            }
+            let policy_groups: Vec<(Vec<String>, String)> = if c.policy_digest {
+                let phases = c.phase_groups.clone().unwrap_or_else(|| vec![vec![]]);
+                let refs = c.policyrefs.clone().unwrap_or_else(|| vec![String::new()]);
+                let n = phases.len().max(refs.len());
+                let mut g: Vec<(Vec<String>, String)> =
+                    (0..n).map(|k| (phases.get(k).cloned().unwrap_or_default(), refs.get(k).cloned().unwrap_or_default())).collect();
+                if c.sign_initrd_pcrs {
+                    g.push((vec!["enter-initrd".into()], "initrd".into()));
+                }
+                g
+            } else {
+                vec![(c.phase_groups.clone().unwrap_or_default().concat(), String::new())]
+            };
+            for (phases, pref) in policy_groups {
+                let phases = measure::normalize_phases(&phases);
+                if c.policy_digest {
+                    let pk = match (&c.pcr_public_keys, &c.pcr_certificates) {
+                        (Some(k), _) | (None, Some(k)) => Some(measure::load_public_key(&std::fs::read_to_string(&k[0])?).map_err(fail)?),
+                        _ => None,
+                    };
+                    let r = (!pref.is_empty()).then_some(pref.as_str());
+                    groups.push(measure::build_policy(&to, &banks, &phases, None, pk.as_ref(), r).map_err(fail)?);
+                } else {
+                    let v = measure::calculate(&to, &banks, &phases);
+                    if c.json == "off" {
+                        let (err, out) = measure::calculate_text(&v, &banks, &phases);
+                        eprint!("{err}");
+                        println!("{out}");
+                    } else if c.json == "pretty" {
+                        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                    } else {
+                        println!("{v}");
+                    }
+                }
+            }
+        }
+        if c.policy_digest {
+            combined = measure::combine(&groups);
+            // room for signatures added offline later (up to 4 KiB per digest, rsa4096)
+            let n = combined.matches("\"pol\":").count();
+            combined.push_str(&" ".repeat(1024 * n)); // ukify returns (and prints) the padded text
+            new_pcrsig = Some(combined.clone());
+        }
+    }
+
+    if !c.pcr_private_keys.is_empty() {
+        let mut groups = Vec::new();
+        let n = c.pcr_private_keys.len();
+        let mut key_groups: Vec<(String, Option<String>, Option<String>, Option<Vec<String>>, Option<String>)> = (0..n)
+            .map(|k| {
+                (
+                    c.pcr_private_keys[k].clone(),
+                    c.pcr_public_keys.as_ref().and_then(|v| v.get(k).cloned()),
+                    c.pcr_certificates.as_ref().and_then(|v| v.get(k).cloned()),
+                    c.phase_groups.as_ref().and_then(|v| v.get(k).cloned()),
+                    c.policyrefs.as_ref().and_then(|v| v.get(k).cloned()),
+                )
+            })
+            .collect();
+        if c.sign_initrd_pcrs {
+            let k0 = key_groups[0].clone();
+            key_groups.push((k0.0, k0.1, k0.2, Some(vec!["enter-initrd".into()]), Some("initrd".into())));
+        }
+        for d in &dtbautos {
+            let mut to: Vec<(&str, &[u8])> = unique.iter().map(|(n, i)| (n.as_str(), secs[*i].blob.bytes())).collect();
+            if let Some(di) = d {
+                to.push((".dtbauto", secs[*di].blob.bytes()));
+            }
+            for (priv_key, pub_key, cert, phases, pref) in &key_groups {
+                let key = measure::load_private_key(&std::fs::read_to_string(priv_key)?).map_err(fail)?;
+                let pk = match pub_key.as_ref().or(cert.as_ref()) {
+                    Some(p) => measure::load_public_key(&std::fs::read_to_string(p)?).map_err(fail)?,
+                    None => key.public(),
+                };
+                let phases = measure::normalize_phases(phases.as_deref().unwrap_or(&[]));
+                groups.push(measure::build_policy(&to, &banks, &phases, Some(&key), Some(&pk), pref.as_deref()).map_err(fail)?);
+            }
+        }
+        combined = measure::combine(&groups);
+        new_pcrsig = Some(combined.clone());
+    }
+    if let Some(t) = new_pcrsig {
+        add_section(secs, Sec { name: ".pcrsig".into(), blob: Blob::Vec(t.into_bytes()) })?;
+    }
+    Ok(combined)
+}
+
+fn merge_sig_json(parts: &[serde_json::Value]) -> String {
+    let mut groups: Vec<std::collections::BTreeMap<&'static str, Vec<serde_json::Value>>> = Vec::new();
+    for p in parts {
+        let mut g = std::collections::BTreeMap::new();
+        for b in ["sha1", "sha256", "sha384", "sha512"] {
+            if let Some(a) = p[b].as_array() {
+                g.insert(b, a.clone());
+            }
+        }
+        groups.push(g);
+    }
+    measure::combine(&groups)
+}
+
+/// --pcrsig + --join-pcrsig: put offline signatures into an existing UKI's .pcrsig.
+fn join_pcrsig(c: &Config, uki: &Path, sigs: &str, output: &Path) -> Result<PathBuf, Fail> {
+    let b = load(uki)?;
+    let pe = Pe::parse(b.bytes()).map_err(|e| fail(format!("{}: {e}", uki.display())))?;
+    let sec = pe.section(".pcrsig").ok_or_else(|| fail(format!("{} has no .pcrsig section", uki.display())))?;
+    let raw = pe.section_data(b.bytes(), sec);
+    let text = String::from_utf8_lossy(raw);
+    let mut j: serde_json::Value = serde_json::from_str(text.trim_end_matches(['\0', ' '])).map_err(|e| fail(format!(".pcrsig: {e}")))?;
+    let input: serde_json::Value = serde_json::from_str(sigs).map_err(|e| fail(format!("--pcrsig: {e}")))?;
+    if let (Some(banks), Some(ibanks)) = (j.as_object_mut(), input.as_object()) {
+        for (bank, pols) in banks.iter_mut() {
+            let Some(ipols) = ibanks.get(bank).and_then(|v| v.as_array()) else { continue };
+            for pol in pols.as_array_mut().into_iter().flatten() {
+                for ip in ipols {
+                    let m = if pol.get("tbs").is_some() && ip.get("tbs").is_some() {
+                        pol["tbs"] == ip["tbs"]
+                    } else {
+                        pol["pol"] == ip["pol"] && pol.get("ref") == ip.get("ref")
+                    };
+                    if m {
+                        pol["sig"] = ip["sig"].clone();
+                    }
+                }
+            }
+        }
+    }
+    let encoded = measure::py_dumps_pub(&j);
+    if encoded.len() > sec.size_of_raw_data as usize {
+        return Err(fail(format!(
+            "Not enough space in existing section .pcrsig of size {} to append new data of size {}",
+            sec.size_of_raw_data,
+            encoded.len()
+        )));
+    }
+    let image = ukigen_pe::add_sections(b.bytes(), vec![NewSection::new(".pcrsig", Data::Owned(encoded.into_bytes()))], true)
+        .map_err(|e| fail(e.to_string()))?;
+    util::write_atomic(output, |w| image.write_to(w), c.durable)?;
+    if !c.quiet {
+        eprintln!("Wrote unsigned {}", output.display());
+    }
+    Ok(output.to_path_buf())
+}
+
+/// Refuse to overwrite existing keys, and refuse two outputs on the same path.
+fn check_keys_nonexistent(c: &Config) -> Result<(), Fail> {
+    let mut paths: Vec<(String, String)> = Vec::new();
+    if let (Some(k), Some(crt)) = (&c.sb_key, &c.sb_cert) {
+        paths.push(("sb".into(), k.clone()));
+        paths.push(("sb".into(), crt.clone()));
+    }
+    for (i, k) in c.pcr_private_keys.iter().enumerate() {
+        let pubk = c.pcr_public_keys.as_ref().and_then(|v| v.get(i).cloned());
+        let owner = format!("pcr:{k}:{}", pubk.clone().unwrap_or_default());
+        paths.push((owner.clone(), k.clone()));
+        if let Some(p) = pubk {
+            paths.push((owner, p));
+        }
+    }
+    let mut seen: Vec<(PathBuf, String)> = Vec::new();
+    for (owner, p) in &paths {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
+        if let Some((_, o)) = seen.iter().find(|(q, _)| *q == abs) {
+            if o != owner || paths.iter().filter(|(_, x)| x == p).count() > 1 && owner == "sb" {
+                return Err(fail(format!("Conflicting key output path: {}", abs.display())));
+            }
+        }
+        seen.push((abs, owner.clone()));
+        if Path::new(p).exists() {
+            return Err(fail(format!("{p} is present")));
+        }
+    }
+    Ok(())
+}
+
+fn write_private(path: &str, data: &[u8]) -> Result<(), Fail> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|e| fail(format!("{path}: {e}")))?;
+    f.write_all(data)?;
+    Ok(())
+}
+
+fn rsa2048() -> Result<rsa::RsaPrivateKey, Fail> {
+    rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).map_err(|e| fail(format!("RSA key generation: {e}")))
+}
+
+fn genkey(c: &Config) -> Result<(), Fail> {
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use spki::EncodePublicKey;
+    let mut work = false;
+    if let (Some(key_path), Some(cert_path)) = (&c.sb_key, &c.sb_cert) {
+        let cn = match &c.sb_cert_common_name {
+            Some(cn) if cn.is_empty() => return Err(fail("--secureboot-certificate-common-name= must not be empty")),
+            Some(cn) if cn.len() > 64 => return Err(fail(format!("--secureboot-certificate-common-name= is longer than 64 bytes: '{cn}'"))),
+            Some(cn) => cn.clone(),
+            None => {
+                let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
+                let cn = format!("SecureBoot signing key on host {host}");
+                if cn.len() > 64 { format!("{}...", &cn[..61]) } else { cn }
+            }
+        };
+        let key = rsa2048()?;
+        let cert = self_signed_cert(&key, &cn, c.sb_cert_validity)?;
+        eprintln!("Writing SecureBoot private key to {key_path}");
+        write_private(key_path, key.to_pkcs1_pem(spki::der::pem::LineEnding::LF).map_err(|e| fail(e.to_string()))?.as_bytes())?;
+        eprintln!("Writing SecureBoot certificate to {cert_path}");
+        std::fs::write(cert_path, cert)?;
+        work = true;
+    }
+    let mut generated: Vec<(String, Option<String>)> = Vec::new();
+    for (i, k) in c.pcr_private_keys.iter().enumerate() {
+        let pubk = c.pcr_public_keys.as_ref().and_then(|v| v.get(i).cloned());
+        if generated.contains(&(k.clone(), pubk.clone())) {
+            continue;
+        }
+        generated.push((k.clone(), pubk.clone()));
+        let key = rsa2048()?;
+        eprintln!("Writing private key for PCR signing to {k}");
+        write_private(k, key.to_pkcs1_pem(spki::der::pem::LineEnding::LF).map_err(|e| fail(e.to_string()))?.as_bytes())?;
+        if let Some(p) = pubk {
+            eprintln!("Writing public key for PCR signing to {p}");
+            std::fs::write(&p, key.to_public_key().to_public_key_pem(spki::der::pem::LineEnding::LF).map_err(|e| fail(e.to_string()))?)?;
+        }
+        work = true;
+    }
+    if !work {
+        return Err(fail(
+            "genkey: --secureboot-private-key=/--secureboot-certificate= or --pcr-private-key/--pcr-public-key must be specified",
+        ));
+    }
+    Ok(())
+}
+
+/// Self-signed X.509 like ukify's: CN only, random serial, BasicConstraints ca=false (critical).
+fn self_signed_cert(key: &rsa::RsaPrivateKey, cn: &str, days: u64) -> Result<String, Fail> {
+    use std::str::FromStr;
+    use x509_cert::builder::{Builder, CertificateBuilder, Profile};
+    use x509_cert::der::EncodePem;
+    let e = |x: &dyn std::fmt::Display| fail(format!("certificate: {x}"));
+    let escaped: String = cn.chars().flat_map(|ch| if ",+\"\\<>;=#".contains(ch) { vec!['\\', ch] } else { vec![ch] }).collect();
+    let name = x509_cert::name::Name::from_str(&format!("CN={escaped}")).map_err(|x| e(&x))?;
+    let mut serial = [0u8; 20];
+    rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut serial);
+    serial[0] &= 0x7f; // positive
+    let serial = x509_cert::serial_number::SerialNumber::new(&serial).map_err(|x| e(&x))?;
+    let validity = x509_cert::time::Validity::from_now(std::time::Duration::from_secs(days * 86400)).map_err(|x| e(&x))?;
+    let spki = spki::SubjectPublicKeyInfoOwned::from_key(key.to_public_key()).map_err(|x| e(&x))?;
+    let signer = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(key.clone());
+    let mut b = CertificateBuilder::new(Profile::Manual { issuer: Some(name.clone()) }, serial, validity, name, spki, &signer).map_err(|x| e(&x))?;
+    b.add_extension(&x509_cert::ext::pkix::BasicConstraints { ca: false, path_len_constraint: None }).map_err(|x| e(&x))?;
+    let cert = b.build::<rsa::pkcs1v15::Signature>().map_err(|x| e(&x))?;
+    cert.to_pem(spki::der::pem::LineEnding::LF).map_err(|x| e(&x))
 }
 
 const DEFAULT_SHOW: &[(&str, &str)] = &[
@@ -1926,7 +2385,10 @@ pub fn main(prog: &str, args: &[String]) -> i32 {
                 make_uki(&mut c)?;
             }
             "inspect" => inspect(&c)?,
-            "genkey" => return Err(fail("genkey is not supported in this version of ukigen")),
+            "genkey" => {
+                check_keys_nonexistent(&c)?;
+                genkey(&c)?;
+            }
             _ => unreachable!(),
         }
         Ok(0)

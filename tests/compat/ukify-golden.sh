@@ -41,6 +41,20 @@ both config build --config ukify.conf
 both legacy-positional "$K" i1.img
 both dup-section build --linux "$K" --section .cmdline:x --cmdline y
 both missing-file build --linux /nonexistent
+# PCR signing (needs systemd-measure in PATH for the reference)
+if command -v systemd-measure >/dev/null || [ -x /usr/lib/systemd/systemd-measure ]; then
+    export PATH=$PATH:/usr/lib/systemd
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out pcr.key 2>/dev/null
+    openssl pkey -in pcr.key -pubout -out pcr.pub
+    both pcr-sign build --linux "$K" --initrd i1.img --cmdline x --uname 1.2.3 --pcr-private-key pcr.key --pcr-public-key pcr.pub
+    both pcr-derived build --linux "$K" --cmdline x --pcr-private-key pcr.key
+    both pcr-phases build --linux "$K" --cmdline x --pcr-private-key pcr.key --pcr-banks sha256,sha384 --phases "enter-initrd enter-initrd:leave-initrd" --policyref myref
+    both pcr-two-keys build --linux "$K" --cmdline x --pcr-private-key pcr.key --phases enter-initrd --pcr-private-key pcr.key --phases enter-initrd:leave-initrd:sysinit:ready
+    both pcr-initrd build --linux "$K" --cmdline x --pcr-private-key pcr.key --sign-initrd-pcrs
+    both policy-digest build --linux "$K" --cmdline x --pcr-public-key pcr.pub --policy-digest
+    run measure build --linux "$K" --cmdline x --measure --output m.efi
+    run policy-digest-out build --linux "$K" --cmdline x --pcr-public-key pcr.pub --policy-digest --output pd.efi
+fi
 run inspect inspect ref.basic.efi
 run inspect-json inspect ref.basic.efi --json=pretty
 run inspect-short inspect ref.multi-initrd.efi --json short --all

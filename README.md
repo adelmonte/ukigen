@@ -58,7 +58,8 @@ Speed on the same inputs:
 | LUKS token `clevis` (tang, tpm2, sss; LUKS2 tokens and LUKS1 luksmeta) | — | ✅ QEMU-tested with real `clevis luks bind` and a real tang server |
 | `serialize_tokens`, `token_timeout`, `pin_delay`, `rd.luks.options=token-timeout=` | ✅ | ✅ concurrent and serialized modes like booster |
 | `enable_plymouth` (splash, password prompts, messages, newroot/quit) | ✅ | ✅ protocol unit-tested against a fake plymouthd; not boot-tested (plymouth not installed on the build host) |
-| eukify: PCR measurement/signing (`--measure`, `--pcr-*`, `--policy-digest`), `genkey` | 🚧 clear error | — |
+| eukify: PCR measurement/signing (`--measure`, `--pcr-private-key/public-key/certificate`, `--phases`, `--pcr-banks`, `--policyref`, `--sign-initrd-pcrs`, `--policy-digest`, `--pcrsig`/`--join-pcrsig`), `genkey` | ✅ byte-identical to ukify + systemd-measure (RSA); EC P-256 keys supported | — |
+| eukify: OpenSSL engines/providers for PCR or Secure Boot keys | 🚧 clear error (use PEM files; SB signing via sbsign still honours `--signing-engine`) | — |
 
 Images are written 0600 (booster uses 0644) because they can contain keyfiles and SSH host keys.
 
