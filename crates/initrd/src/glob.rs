@@ -15,61 +15,75 @@ pub fn matches(pattern: &str, name: &str) -> Result<bool, BadPattern> {
     if !pattern.contains(['*', '?', '[', '\\']) {
         return Ok(pattern == name);
     }
+    // ASCII (every real modalias): bytes are scalars, no need to decode or allocate
+    if pattern.is_ascii() && name.is_ascii() {
+        return m(pattern.as_bytes(), name.as_bytes());
+    }
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     m(&p, &n)
 }
 
-fn m(p: &[char], n: &[char]) -> Result<bool, BadPattern> {
+trait Sym: Copy + Ord {
+    fn of(c: u8) -> Self;
+}
+
+impl Sym for u8 {
+    fn of(c: u8) -> Self {
+        c
+    }
+}
+
+impl Sym for char {
+    fn of(c: u8) -> Self {
+        c as char
+    }
+}
+
+fn m<T: Sym>(p: &[T], n: &[T]) -> Result<bool, BadPattern> {
+    let (star_c, q, lb, bs, slash) = (T::of(b'*'), T::of(b'?'), T::of(b'['), T::of(b'\\'), T::of(b'/'));
     let (mut pi, mut ni) = (0, 0);
     // backtracking point for the last '*'
     let mut star: Option<(usize, usize)> = None;
     loop {
         if pi < p.len() {
-            match p[pi] {
-                '*' => {
-                    star = Some((pi + 1, ni));
+            let c = p[pi];
+            if c == star_c {
+                star = Some((pi + 1, ni));
+                pi += 1;
+                continue;
+            } else if c == q {
+                if ni < n.len() && n[ni] != slash {
                     pi += 1;
+                    ni += 1;
                     continue;
                 }
-                '?' => {
-                    if ni < n.len() && n[ni] != '/' {
-                        pi += 1;
-                        ni += 1;
-                        continue;
-                    }
+            } else if c == lb {
+                let c = n.get(ni).copied();
+                let (ok, next) = class(p, pi, c.unwrap_or(T::of(0)))?;
+                if c.is_some() && ok {
+                    pi = next;
+                    ni += 1;
+                    continue;
                 }
-                '[' => {
-                    let c = n.get(ni).copied();
-                    let (ok, next) = class(p, pi, c.unwrap_or('\0'))?;
-                    if c.is_some() && ok {
-                        pi = next;
-                        ni += 1;
-                        continue;
-                    }
+            } else if c == bs {
+                let c = *p.get(pi + 1).ok_or(BadPattern)?;
+                if ni < n.len() && n[ni] == c {
+                    pi += 2;
+                    ni += 1;
+                    continue;
                 }
-                '\\' => {
-                    let c = *p.get(pi + 1).ok_or(BadPattern)?;
-                    if ni < n.len() && n[ni] == c {
-                        pi += 2;
-                        ni += 1;
-                        continue;
-                    }
-                }
-                c => {
-                    if ni < n.len() && n[ni] == c {
-                        pi += 1;
-                        ni += 1;
-                        continue;
-                    }
-                }
+            } else if ni < n.len() && n[ni] == c {
+                pi += 1;
+                ni += 1;
+                continue;
             }
         } else if ni == n.len() {
             return Ok(true);
         }
         // mismatch: backtrack to the last star, which can't swallow '/'
         match star {
-            Some((sp, sn)) if sn < n.len() && n[sn] != '/' => {
+            Some((sp, sn)) if sn < n.len() && n[sn] != slash => {
                 pi = sp;
                 ni = sn + 1;
                 star = Some((sp, sn + 1));
@@ -83,29 +97,27 @@ fn m(p: &[char], n: &[char]) -> Result<bool, BadPattern> {
     }
 }
 
-fn validate(p: &[char]) -> Result<(), BadPattern> {
+fn validate<T: Sym>(p: &[T]) -> Result<(), BadPattern> {
     let mut i = 0;
     while i < p.len() {
-        match p[i] {
-            '\\' => {
-                if i + 1 >= p.len() {
-                    return Err(BadPattern);
-                }
-                i += 2;
+        if p[i] == T::of(b'\\') {
+            if i + 1 >= p.len() {
+                return Err(BadPattern);
             }
-            '[' => {
-                i = class(p, i, '\0')?.1;
-            }
-            _ => i += 1,
+            i += 2;
+        } else if p[i] == T::of(b'[') {
+            i = class(p, i, T::of(0))?.1;
+        } else {
+            i += 1;
         }
     }
     Ok(())
 }
 
 /// Parse a `[...]` class starting at p[i]; returns (matched, index after ']').
-fn class(p: &[char], mut i: usize, c: char) -> Result<(bool, usize), BadPattern> {
+fn class<T: Sym>(p: &[T], mut i: usize, c: T) -> Result<(bool, usize), BadPattern> {
     i += 1;
-    let negate = p.get(i) == Some(&'^');
+    let negate = p.get(i) == Some(&T::of(b'^'));
     if negate {
         i += 1;
     }
@@ -113,13 +125,13 @@ fn class(p: &[char], mut i: usize, c: char) -> Result<(bool, usize), BadPattern>
     let mut n = 0;
     loop {
         let &ch = p.get(i).ok_or(BadPattern)?;
-        if ch == ']' && n > 0 {
+        if ch == T::of(b']') && n > 0 {
             i += 1;
             break;
         }
         let lo = esc(p, &mut i)?;
         let mut hi = lo;
-        if p.get(i) == Some(&'-') {
+        if p.get(i) == Some(&T::of(b'-')) {
             i += 1;
             hi = esc(p, &mut i)?;
         }
@@ -131,13 +143,13 @@ fn class(p: &[char], mut i: usize, c: char) -> Result<(bool, usize), BadPattern>
     Ok((matched != negate, i))
 }
 
-fn esc(p: &[char], i: &mut usize) -> Result<char, BadPattern> {
+fn esc<T: Sym>(p: &[T], i: &mut usize) -> Result<T, BadPattern> {
     let &ch = p.get(*i).ok_or(BadPattern)?;
-    if ch == '-' || ch == ']' {
+    if ch == T::of(b'-') || ch == T::of(b']') {
         return Err(BadPattern);
     }
     *i += 1;
-    if ch == '\\' {
+    if ch == T::of(b'\\') {
         let &e = p.get(*i).ok_or(BadPattern)?;
         *i += 1;
         return Ok(e);
