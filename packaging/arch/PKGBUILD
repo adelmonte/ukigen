@@ -1,3 +1,4 @@
+# Maintainer: adelmonte
 # Local build: makepkg -si  (from this directory; builds from the repo checkout)
 #
 # Optional features are off by default. Turn them on here, e.g.

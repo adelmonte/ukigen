@@ -148,6 +148,21 @@ pub const fn ior(ty: u64, nr: u64, size: u64) -> libc::c_ulong {
 }
 
 /// Set or clear ECHO on stdin.
+/// Password entry: no echo and byte-at-a-time reads (ICANON off), or back to a normal line.
+pub fn set_password_mode(on: bool) -> io::Result<()> {
+    // SAFETY: termios is a plain C struct; tcgetattr fills it.
+    let mut t: libc::termios = unsafe { std::mem::zeroed() };
+    check(unsafe { libc::tcgetattr(0, &mut t) })?;
+    if on {
+        t.c_lflag &= !(libc::ECHO | libc::ICANON);
+        t.c_cc[libc::VMIN] = 1;
+        t.c_cc[libc::VTIME] = 0;
+    } else {
+        t.c_lflag |= libc::ECHO | libc::ICANON;
+    }
+    check(unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) })
+}
+
 pub fn set_echo(on: bool) -> io::Result<()> {
     // SAFETY: termios is a plain C struct; tcgetattr fills it.
     let mut t: libc::termios = unsafe { std::mem::zeroed() };

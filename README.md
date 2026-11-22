@@ -126,7 +126,7 @@ cmdline = "root=UUID=... rw"
 <details>
 <summary>Configuration: booster.yaml and the kernel command line</summary>
 
-`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
+`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `password_echo`, `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
 
 `/etc/crypttab` entries marked `x-initrd.attach` are included. ukigen-init honours `keyfile`, `keyfile-offset`, `keyfile-size`, `header=`, `key-slot=`, `tries=`, `nofail`, `discard`, `no-read-workqueue`, `no-write-workqueue`, `same-cpu-crypt`, `submit-from-crypt-cpus` and `token-timeout=`.
 
@@ -236,6 +236,7 @@ The costs: about 50 MB per image on the ESP, and changing the cmdline means a re
 | `systemd-fido2` tokens, `enable_fido2` | ✅ | 🔧 `fido2`, QEMU-tested against a software authenticator |
 | `clevis` tokens (tang, tpm2, sss) | — | 🔧 `clevis`, QEMU-tested with real clevis and tang |
 | `serialize_tokens`, `token_timeout`, `pin_delay` | ✅ | ✅ |
+| `password_echo` (asterisks/silent/plaintext, Tab cycles) | ✅ byte-identical to booster-git | ✅ |
 | `enable_plymouth` | ✅ | 🔧 `plymouth` (protocol unit-tested; not boot-tested) |
 | eukify build/inspect, all non-PCR flags, Secure Boot via sbsign/pesign | ✅ byte-identical to ukify | — |
 | eukify PCR signing, `genkey`, systemd-sbsign | 🔧 host `systemd`, byte-identical (RSA; EC P-256 also works) | — |

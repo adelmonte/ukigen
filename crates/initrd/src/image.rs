@@ -8,7 +8,7 @@ use std::process::Command;
 
 use crate::compress::Compressor;
 use crate::cpio::{self, Writer};
-use crate::elf::{ET_EXEC, Elf};
+use crate::elf::{ET_EXEC, ET_REL, Elf};
 use crate::log::warning;
 use crate::{Error, strerror};
 
@@ -122,7 +122,9 @@ impl<W: Write> Image<W> {
                 Err(e) => return Err(Error::msg(e)),
                 Ok(None) => {}
                 Ok(Some(ef)) => {
-                    let do_strip = self.strip && !dest.starts_with(FIRMWARE_DIR);
+                    // Kernel modules (ET_REL) keep their appended signature only unstripped.
+                    let do_strip =
+                        self.strip && ef.ty != ET_REL && !dest.starts_with(FIRMWARE_DIR);
                     let mut libs = ef.needed();
                     if let Some(i) = ef.interp() {
                         libs.push(i);

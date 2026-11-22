@@ -1,5 +1,6 @@
 //! Just enough ELF parsing: type, named sections, DT_NEEDED, interpreter.
 
+pub const ET_REL: u16 = 1;
 pub const ET_EXEC: u16 = 2;
 
 pub struct Elf<'a> {

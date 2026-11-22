@@ -52,6 +52,7 @@ pub struct Config {
     pub clevistimeout: u64,
     pub tpm2timeout: u64,
     pub fido2timeout: u64,
+    pub password_echo: String,
 }
 
 impl Config {

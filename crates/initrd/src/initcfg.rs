@@ -47,6 +47,7 @@ pub struct InitConfig {
     pub clevis_timeout: i64,
     pub tpm2_timeout: i64,
     pub fido2_timeout: i64,
+    pub password_echo: String,
 }
 
 /// Would yaml.v3 resolve this plain scalar as an int or float?
@@ -352,6 +353,9 @@ impl InitConfig {
             if v != 0 {
                 let _ = writeln!(o, "{k}: {v}");
             }
+        }
+        if !self.password_echo.is_empty() {
+            kv(&mut o, 0, "password_echo", &self.password_echo);
         }
         if o.is_empty() {
             o.push_str("{}\n");

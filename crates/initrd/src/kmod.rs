@@ -139,7 +139,7 @@ impl Kmod {
                     .name_to_path
                     .forward
                     .iter()
-                    .filter(|(mod_, _)| !(filter && !self.host_modules.contains(*mod_)))
+                    .filter(|(mod_, _)| !filter || self.host_modules.contains(*mod_))
                     .filter(|(_, path)| m == "*" || path.starts_with(m))
                     .map(|(mod_, _)| mod_.clone())
                     .collect();

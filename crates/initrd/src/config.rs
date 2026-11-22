@@ -125,6 +125,8 @@ pub struct UserConfig {
     pub token_timeout: String,
     #[serde(deserialize_with = "lenient_string")]
     pub pin_delay: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub password_echo: String,
     pub serialize_tokens: Option<SerializeTokens>,
 }
 

@@ -109,6 +109,7 @@ pub struct GenConfig {
     pub clevis_timeout: i64,
     pub tpm2_timeout: i64,
     pub fido2_timeout: i64,
+    pub password_echo: String,
 }
 
 fn parse_mac(s: &str) -> Option<[u8; 6]> {
@@ -207,7 +208,9 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         clevis_timeout: 0,
         tpm2_timeout: 0,
         fido2_timeout: 0,
+        password_echo: u.password_echo.clone(),
     };
+    validate_password_echo(&c.password_echo)?;
     if let Some(n) = &u.network {
         if n.dhcp {
             c.net_type = NetType::Dhcp;
@@ -323,6 +326,28 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         *dst = (d / 1_000_000_000) as i64;
     }
     Ok(c)
+}
+
+/// password_echo: an ordered, comma-separated list of unique prompt echo modes.
+fn validate_password_echo(val: &str) -> Result<(), Error> {
+    if val.is_empty() {
+        return Ok(());
+    }
+    let mut seen = Vec::new();
+    for mode in val.split(',').map(str::trim) {
+        if !matches!(mode, "asterisks" | "silent" | "plaintext") {
+            return Err(Error::msg(format!(
+                "config: invalid password_echo mode {mode:?}, expected a comma-separated list of: asterisks, silent, plaintext"
+            )));
+        }
+        if seen.contains(&mode) {
+            return Err(Error::msg(format!(
+                "config: password_echo lists mode {mode:?} twice"
+            )));
+        }
+        seen.push(mode);
+    }
+    Ok(())
 }
 
 const SSH_KEY_TYPES: &[&str] = &[
@@ -755,6 +780,7 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         clevis_timeout: conf.clevis_timeout,
         tpm2_timeout: conf.tpm2_timeout,
         fido2_timeout: conf.fido2_timeout,
+        password_echo: conf.password_echo.clone(),
         network: None,
     };
     match conf.net_type {
