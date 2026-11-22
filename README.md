@@ -11,14 +11,15 @@ booster build ...      # symlink: byte-identical images to booster 0.13
 
 Your existing `eukify build …` / `booster build …` commands and `/etc/booster.yaml` work unchanged. Put the symlinks on PATH and nothing else needs to change.
 
-Speed on the same inputs:
+Speed on the same inputs (Intel Core Ultra laptop, warm cache, host-only, uncompressed):
 
 | | original | ukigen |
 |---|---|---|
-| initramfs, host-only, zstd | 0.62 s (booster) | 0.23 s |
-| initramfs, universal, zstd | 1.09 s (booster) | 0.41 s |
-| booster + eukify script | 1.25 s | 0.22 s |
-| UKI assembly | ~1 s (ukify) | 0.035 s |
+| initramfs | 0.26 s (booster) | 0.19 s |
+| UKI assembly | 0.5 s (ukify) | 0.05 s |
+| initramfs + UKI written to a vfat ESP | | 0.23 s |
+
+The init ukigen puts into the image is 1.5 MB instead of booster's 18 MB, so the UKI is about 20 MB smaller.
 
 Out of the box it does passphrase/keyfile LUKS, LVM, mdraid and any normal root. TPM, FIDO2, clevis, SSH unlock, networking, plymouth, ZFS, keymaps and everything systemd-specific are **optional build features, all off by default**.
 
@@ -43,7 +44,7 @@ This installs:
 | `/etc/ukigen.toml` | settings for native mode (everything commented out = defaults) |
 | `/usr/share/libalpm/hooks/*ukigen*` | pacman hooks: rebuild on kernel/module/firmware/microcode/ukigen updates, delete UKIs of removed kernels |
 
-It conflicts with `eukify`, `booster` and `systemd-ukify`, because it provides their commands.
+It conflicts with `eukify`, `booster` and `systemd-ukify`, because it provides their commands. It also provides `initramfs`, so kernel packages that depend on an initramfs generator are satisfied.
 
 To turn on optional features, edit `_init_features` / `_host_features` at the top of the PKGBUILD (see "Optional features"). To install ukigen alongside the originals, or to drive it from your own script, build with `UKIGEN_COMPAT_SYMLINKS=0` (no ukify/eukify/booster symlinks, no conflicts) and/or `UKIGEN_NATIVE_HOOKS=0` (no pacman hooks). It always provides `initramfs`.
 
@@ -82,6 +83,36 @@ For each kernel it builds the initramfs in memory from `/etc/booster.yaml`, so n
 **booster**: `booster build|ls|cat|unpack …` takes booster 0.13's flags (`--force --universal --kernel-version --config --compression --strip --init-binary --modules-dir`, output positional). Images are byte-identical to booster's when built with booster's init. The default `--init-binary` stays `/usr/lib/booster/init` for compatibility. If that file doesn't exist (booster uninstalled), ukigen-init is used.
 
 **Subcommands**: `ukigen build …` = `eukify build …`, `ukigen ukify …` and `ukigen booster …` take the full command lines, `ukigen inspect FILE` shows sections. `ukigen hook` and `ukigen remove [--finish|--now]` are the pacman/kernel-install entry points.
+
+</details>
+
+<details>
+<summary>Driving it from your own script</summary>
+
+If you already build UKIs from a pacman hook script, keep it and call ukigen directly instead of native mode. Build the package without symlinks or hooks so it installs next to (or instead of) booster and ukify:
+
+```sh
+cd packaging/arch && UKIGEN_COMPAT_SYMLINKS=0 UKIGEN_NATIVE_HOOKS=0 makepkg -si
+```
+
+The booster config can live inside the script:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+KVER=$(grep -lx linux /usr/lib/modules/*/pkgbase | head -1 | cut -d/ -f5)
+CONFIG='universal: false
+compression: none
+extra_files: busybox
+'
+INITRD=$(mktemp /boot/.initrd-XXXXXX); trap 'rm -f "$INITRD"' EXIT
+ukigen booster build --force --kernel-version "$KVER" --init-binary /usr/lib/ukigen/init \
+  --config <(printf '%s' "$CONFIG") "$INITRD"
+ukigen build --output=/boot/linux.efi --linux="/usr/lib/modules/$KVER/vmlinuz" --uname="$KVER" \
+  --microcode=/boot/intel-ucode.img --initrd="$INITRD" --cmdline="root=UUID=... rw quiet"
+```
+
+Pass `--init-binary /usr/lib/ukigen/init` explicitly: while booster is still installed, the default is booster's own init. The output is written atomically, so a failed build leaves the previous UKI in place. Test a new setup with a one-time boot entry first: `efibootmgr -C … -l '\test.efi'` then `efibootmgr -n XXXX`. The firmware boots it once and goes back to the normal entry on the next reboot.
 
 </details>
 
@@ -141,6 +172,8 @@ Kernel command line understood by ukigen-init:
 | `rd.luks.uuid=`, `rd.luks.name=UUID=name`, `rd.luks.key=`, `rd.luks.options=`, `rd.luks.header=` | LUKS devices to unlock (also found automatically when root sits on LUKS) |
 | `rd.modules_force_load=`, `<module>.<param>=` | extra modules, module parameters |
 | `booster.log=` (`debug`, `info`, `warning`, `console`), `booster.debug`, `quiet` | logging |
+
+Passphrase prompt: keys are typed raw; Backspace deletes a character, Ctrl-U clears the line, and Tab cycles the echo mode through `password_echo` (default `asterisks,silent,plaintext`; the first entry is the starting mode).
 
 Images are written 0600 (booster uses 0644), because they can contain keyfiles and SSH host keys.
 
@@ -224,7 +257,7 @@ The costs: about 50 MB per image on the ESP, and changing the cmdline means a re
 | `mount_timeout` | ✅ | ✅ |
 | `enable_lvm`, `enable_mdraid`, `mdraid_config_path` | ✅ | ✅ (via lvm/mdadm, like booster) |
 | `crypttab_path` / `/etc/crypttab` | ✅ | ✅ |
-| LUKS passphrase / keyfile (LUKS1, LUKS2, PBKDF2, Argon2i/id on every core) | — | ✅ QEMU-tested |
+| LUKS passphrase / keyfile (LUKS1, LUKS2, PBKDF2, Argon2i/id on every core, 512 and 4096-byte sectors) | — | ✅ QEMU-tested, dm table checked against cryptsetup |
 | root by UUID / LABEL / PARTUUID / PARTLABEL / PARTNROFF / by-path / by-id / GPT auto-discovery, SATA, NVMe, virtio | — | ✅ QEMU-tested |
 | ext4, btrfs (multi-device wait), xfs, f2fs, vfat, iso9660, erofs, swap resume, fsck | — | ✅ |
 | `vconsole` | ✅ | 🔧 `vconsole` (unit-tested only) |
@@ -265,6 +298,7 @@ The costs: about 50 MB per image on the ESP, and changing the cmdline means a re
 - eukify: OpenSSL engines/providers for PCR signing keys (use PEM files).
 - ukigen-init: `systemd-tpm2` tokens with signed PCR policies (`tpm2_pubkey`) or pcrlock fall back to the passphrase.
 - ukigen-stub: no TPM measurements, splash, `.dtbauto`/`.hwids` matching or profile menu. The aarch64 build is not boot-tested, and booting through shim is untested.
+- Booted on real hardware so far: one x86_64 laptop (Intel, NVMe, LUKS2 with 4K sectors, ext4, dinit). Everything else is QEMU-tested only; reports welcome.
 - Not boot-tested: plymouth (no plymouth on the build host), ZFS root (no ZFS in the test kernel), vconsole (unit tests only), real FIDO2 hardware (tested against a software authenticator).
 - No native Authenticode signer; Secure Boot signing calls sbsign or pesign, like ukify does.
 
@@ -309,3 +343,7 @@ The test scripts use systemd-boot, systemd-sbsign and cryptsetup as reference to
 Layout: `crates/pe` (PE reader/appender), `crates/core` (ukify), `crates/initrd` (booster generator), `crates/luks` (LUKS + device-mapper), `crates/ctap` (FIDO2), `bins/ukigen`, `bins/ukigen-init`, `stub/`, `packaging/`, `tests/`.
 
 </details>
+
+## License
+
+LGPL-2.1-or-later (see `LICENSE`). Parts are ported from [booster](https://github.com/anatol/booster) (MIT, `LICENSES/booster-MIT.txt`) and from systemd's ukify and systemd-measure (LGPL-2.1-or-later).

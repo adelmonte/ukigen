@@ -18,7 +18,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Fast UKI and initramfs builder; drop-in for ukify/eukify and booster'
 arch=('x86_64' 'aarch64')
-license=('LGPL-2.1-or-later')
+license=('LGPL-2.1-or-later AND MIT')
 depends=('gcc-libs' 'glibc')
 makedepends=('rustup' 'clang')  # rustup targets: $CARCH-unknown-linux-musl and $CARCH-unknown-uefi
 optdepends=('sbsigntools: Secure Boot signing (--signtool sbsign)')
@@ -58,6 +58,7 @@ package() {
     ln -s ukigen "$pkgdir/usr/bin/booster"
   fi
   install -Dm644 packaging/ukigen.toml "$pkgdir/etc/ukigen.toml"
+  install -Dm644 LICENSES/booster-MIT.txt "$pkgdir/usr/share/licenses/$pkgname/booster-MIT.txt"
   if [[ $_native_hooks == 1 ]]; then
     install -Dm644 packaging/pacman/90-ukigen-install.hook "$pkgdir/usr/share/libalpm/hooks/90-ukigen-install.hook"
     install -Dm644 packaging/pacman/60-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/60-ukigen-remove.hook"
