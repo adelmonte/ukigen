@@ -1219,8 +1219,11 @@ pub fn load(path: &Path) -> Result<Blob, Fail> {
     if len == 0 {
         return Ok(Blob::Vec(Vec::new()));
     }
+    // populate: fault every page in up front. Writing from unfaulted mapped pages makes the
+    // kernel retry the copy page by page, which costs ~20x on vfat (the ESP).
     // SAFETY: inputs are not expected to change while we run; worst case is a corrupt output.
-    let m = unsafe { Mmap::map(&f) }.map_err(|e| fail(format!("{}: {e}", path.display())))?;
+    let m = unsafe { memmap2::MmapOptions::new().populate().map(&f) }
+        .map_err(|e| fail(format!("{}: {e}", path.display())))?;
     Ok(Blob::Map(m))
 }
 
