@@ -592,6 +592,13 @@ impl Volume {
             Some(_) => return Err(Error::Format("LUKS segment extends beyond the device".into())),
             None => avail,
         };
+        let params = self.crypt_params(extra_flags)?;
+        let uuid = format!("CRYPT-LUKS{}-{}-{name}", self.version, self.uuid.replace('-', ""));
+        dm::create_crypt(name, &uuid, length, &params, cookie)
+    }
+
+    /// The dm-crypt target parameters, as cryptsetup builds them.
+    fn crypt_params(&self, extra_flags: &[String]) -> Result<Zeroizing<String>, Error> {
         let mut flags: Vec<String> = self.flags.clone();
         for f in extra_flags {
             if !DM_FLAGS.contains(&f.as_str()) {
@@ -602,9 +609,9 @@ impl Volume {
             }
         }
         if self.sector_size != 512 {
+            // LUKS2 IVs count 512-byte sectors whatever the encryption sector size;
+            // cryptsetup sets iv_large_sectors only for plain/BITLK, never for LUKS.
             flags.push(format!("sector_size:{}", self.sector_size));
-            // cryptsetup uses sector-sized IVs for LUKS2 large sectors
-            flags.push("iv_large_sectors".into());
         }
         // Build the table in one pre-sized zeroizing buffer: no reallocation leaves key copies behind.
         use std::fmt::Write;
@@ -618,7 +625,31 @@ impl Volume {
         if !flags.is_empty() {
             let _ = write!(params, " {} {}", flags.len(), flags.join(" "));
         }
-        let uuid = format!("CRYPT-LUKS{}-{}-{name}", self.version, self.uuid.replace('-', ""));
-        dm::create_crypt(name, &uuid, length, &params, cookie)
+        Ok(params)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crypt_params_match_cryptsetup() {
+        let v = Volume {
+            key: Zeroizing::new(vec![0xab; 64]),
+            encryption: "aes-xts-plain64".into(),
+            offset_sectors: 32768,
+            iv_tweak: 0,
+            sector_size: 4096,
+            size_bytes: None,
+            flags: vec![],
+            uuid: String::new(),
+            version: 2,
+            device: "/dev/nvme0n1p2".into(),
+        };
+        let flags: Vec<String> = ["allow_discards", "no_read_workqueue", "no_write_workqueue"].map(String::from).into();
+        // dmsetup table of the same device opened by cryptsetup 2.8.8
+        let want = format!("aes-xts-plain64 {} 0 /dev/nvme0n1p2 32768 4 allow_discards no_read_workqueue no_write_workqueue sector_size:4096", "ab".repeat(64));
+        assert_eq!(*v.crypt_params(&flags).unwrap(), want);
     }
 }

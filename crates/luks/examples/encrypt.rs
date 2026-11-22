@@ -11,9 +11,9 @@ fn main() {
     let off: u64 = a[5].parse().unwrap();
     let ss: usize = a.get(6).map(|s| s.parse().unwrap()).unwrap_or(512);
     plain.resize(plain.len().div_ceil(ss) * ss, 0);
-    // LUKS2 large sectors use iv_large_sectors: IV counts sector_size units
+    // LUKS2 IVs count 512-byte sectors, also with larger encryption sectors
     for (i, chunk) in plain.chunks_mut(ss).enumerate() {
-        let iv_sector = i as u64;
+        let iv_sector = (i * (ss / 512)) as u64;
         ukigen_luks::crypto::crypt_sectors(&a[4], &key, chunk, ss, iv_sector, true).unwrap();
     }
     let mut f = std::fs::OpenOptions::new().write(true).open(&a[1]).unwrap();
