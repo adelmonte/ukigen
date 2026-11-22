@@ -8,6 +8,10 @@
 #                groups: systemd (tpm2 fido2 systemd-handoff), extras (the rest), full
 _init_features=()
 _host_features=()
+# 0 = no ukify/eukify/booster symlinks (call ukigen directly; coexists with the originals)
+_compat_symlinks=${UKIGEN_COMPAT_SYMLINKS:-1}
+# 0 = no native-mode pacman hooks (you build UKIs from your own hook/script)
+_native_hooks=${UKIGEN_NATIVE_HOOKS:-1}
 
 pkgname=ukigen
 pkgver=0.1.0
@@ -18,9 +22,14 @@ license=('LGPL-2.1-or-later')
 depends=('gcc-libs' 'glibc')
 makedepends=('rustup' 'clang')  # rustup targets: $CARCH-unknown-linux-musl and $CARCH-unknown-uefi
 optdepends=('sbsigntools: Secure Boot signing (--signtool sbsign)')
-provides=('ukify' 'eukify' 'booster')
-conflicts=('eukify' 'booster' 'systemd-ukify')
+provides=('initramfs')
+conflicts=()
+if [[ $_compat_symlinks == 1 ]]; then
+  provides+=('ukify' 'eukify' 'booster')
+  conflicts+=('eukify' 'booster' 'systemd-ukify')
+fi
 backup=('etc/ukigen.toml')
+options=('!lto')  # makepkg's -flto makes GCC bitcode that rust-lld can't link (zstd-sys)
 source=()
 
 _feat() { local IFS=,; [ $# -gt 0 ] && printf -- '--features=%s' "$*"; }
@@ -43,13 +52,17 @@ package() {
   install -Dm755 target/release/ukigen "$pkgdir/usr/bin/ukigen"
   install -Dm755 "target/$CARCH-unknown-linux-musl/release/ukigen-init" "$pkgdir/usr/lib/ukigen/init"
   install -Dm644 "stub/target/$CARCH-unknown-uefi/release/ukigen-stub.efi" "$pkgdir/usr/lib/ukigen/linux$(_efiarch).efi.stub"
-  ln -s ukigen "$pkgdir/usr/bin/ukify"
-  ln -s ukigen "$pkgdir/usr/bin/eukify"
-  ln -s ukigen "$pkgdir/usr/bin/booster"
+  if [[ $_compat_symlinks == 1 ]]; then
+    ln -s ukigen "$pkgdir/usr/bin/ukify"
+    ln -s ukigen "$pkgdir/usr/bin/eukify"
+    ln -s ukigen "$pkgdir/usr/bin/booster"
+  fi
   install -Dm644 packaging/ukigen.toml "$pkgdir/etc/ukigen.toml"
-  install -Dm644 packaging/pacman/90-ukigen-install.hook "$pkgdir/usr/share/libalpm/hooks/90-ukigen-install.hook"
-  install -Dm644 packaging/pacman/60-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/60-ukigen-remove.hook"
-  install -Dm644 packaging/pacman/95-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/95-ukigen-remove.hook"
+  if [[ $_native_hooks == 1 ]]; then
+    install -Dm644 packaging/pacman/90-ukigen-install.hook "$pkgdir/usr/share/libalpm/hooks/90-ukigen-install.hook"
+    install -Dm644 packaging/pacman/60-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/60-ukigen-remove.hook"
+    install -Dm644 packaging/pacman/95-ukigen-remove.hook "$pkgdir/usr/share/libalpm/hooks/95-ukigen-remove.hook"
+  fi
   if [[ " ${_host_features[*]} " == *" systemd "* ]]; then
     install -Dm755 packaging/kernel-install/60-ukigen.install "$pkgdir/usr/lib/kernel/install.d/60-ukigen.install"
   fi

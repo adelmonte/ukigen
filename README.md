@@ -45,7 +45,7 @@ This installs:
 
 It conflicts with `eukify`, `booster` and `systemd-ukify`, because it provides their commands.
 
-To turn on optional features, edit `_init_features` / `_host_features` at the top of the PKGBUILD (see "Optional features").
+To turn on optional features, edit `_init_features` / `_host_features` at the top of the PKGBUILD (see "Optional features"). To install ukigen alongside the originals, or to drive it from your own script, build with `UKIGEN_COMPAT_SYMLINKS=0` (no ukify/eukify/booster symlinks, no conflicts) and/or `UKIGEN_NATIVE_HOOKS=0` (no pacman hooks). It always provides `initramfs`.
 
 Without the package:
 
