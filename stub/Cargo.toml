@@ -1,6 +1,6 @@
 [package]
 name = "ukigen-stub"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "LGPL-2.1-or-later"
 description = "Minimal UEFI stub for unified kernel images (no systemd)"

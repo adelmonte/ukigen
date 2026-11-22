@@ -127,7 +127,7 @@ Only used by native mode. Every key is optional. `[kernel.<pkgbase>]` overrides 
 | `output_dir` | `"EFI/Linux"` | directory under the ESP |
 | `name` | `"{os_id}-{pkgbase}{suffix}.efi"` | file name; also `{kver}` |
 | `cmdline` | `/etc/kernel/cmdline`, else `/usr/lib/kernel/cmdline`, else `/proc/cmdline` minus `BOOT_IMAGE=`/`initrd=` | text or `@file` |
-| `splash` | none | BMP for `.splash` (ukigen-stub ignores it; systemd-stub shows it) |
+| `splash` | none | BMP for `.splash`, shown centred on a black screen (24/32-bit uncompressed with ukigen-stub) |
 | `microcode` | `"auto"` | `auto` (this CPU's vendor), `all`, `none`; from `/boot/*-ucode.img` |
 | `initrd` | `"builtin"` | `builtin` = generate in memory; or a file template like `"/boot/booster-{pkgbase}.img"` to use another generator's image |
 | `extra_initrd` | `[]` | more initrd files appended after the main one |
@@ -223,9 +223,10 @@ At boot it:
 - uses `.cmdline`. Options passed by a boot loader replace it only while Secure Boot is **off**. With Secure Boot on, the signed `.cmdline` always wins.
 - hands `.ucode` + `.initrd` to the kernel through the standard LINUX_EFI_INITRD_MEDIA LoadFile2 protocol (needs Linux 5.8 or newer).
 - installs `.dtb` as the devicetree.
+- draws `.splash` centred on a black screen, as systemd-stub does.
 - loads the embedded kernel from memory and starts it. Under Secure Boot the kernel itself doesn't need a signature, because it's part of the signed UKI. The stub tells the firmware to accept that exact buffer and nothing else.
 
-It doesn't do systemd-stub's extras: TPM measurements, credentials, sysext/confext, the splash screen, `.dtbauto`/`.hwids` matching, profile selection menus or systemd's EFI variables.
+It doesn't do systemd-stub's extras: TPM measurements, credentials, sysext/confext, `.dtbauto`/`.hwids` matching, profile selection menus or systemd's EFI variables.
 
 Tested under OVMF on x86_64, including Secure Boot with enrolled keys. The aarch64 build compiles but hasn't been boot-tested.
 
@@ -297,7 +298,7 @@ The costs: about 50 MB per image on the ESP, and changing the cmdline means a re
 
 - eukify: OpenSSL engines/providers for PCR signing keys (use PEM files).
 - ukigen-init: `systemd-tpm2` tokens with signed PCR policies (`tpm2_pubkey`) or pcrlock fall back to the passphrase.
-- ukigen-stub: no TPM measurements, splash, `.dtbauto`/`.hwids` matching or profile menu. The aarch64 build is not boot-tested, and booting through shim is untested.
+- ukigen-stub: no TPM measurements, `.dtbauto`/`.hwids` matching or profile menu. The aarch64 build is not boot-tested, and booting through shim is untested.
 - Booted on real hardware so far: one x86_64 laptop (Intel, NVMe, LUKS2 with 4K sectors, ext4, dinit). Everything else is QEMU-tested only; reports welcome.
 - Not boot-tested: plymouth (no plymouth on the build host), ZFS root (no ZFS in the test kernel), vconsole (unit tests only), real FIDO2 hardware (tested against a software authenticator).
 - No native Authenticode signer; Secure Boot signing calls sbsign or pesign, like ukify does.
