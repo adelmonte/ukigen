@@ -8,12 +8,13 @@
 //!   3. serves `.ucode` + `.initrd` to the kernel through the LINUX_EFI_INITRD_MEDIA LoadFile2
 //!      protocol (Linux >= 5.8 EFI stub);
 //!   4. installs `.dtb` as the devicetree configuration table, if present;
-//!   5. loads the embedded kernel from memory and starts it. With Secure Boot on, the
+//!   5. draws `.splash` (an uncompressed 24- or 32-bit BMP) centred on a black screen, if present;
+//!   6. loads the embedded kernel from memory and starts it. With Secure Boot on, the
 //!      firmware's Security2 check is bypassed for exactly that buffer: it is part of this
 //!      already-verified, signed image.
 //!
 //! Not done (systemd-stub features): TPM measurements, credentials/sysexts/confexts,
-//! splash, .dtbauto/.hwids matching, profile selection, systemd EFI variables.
+//! .dtbauto/.hwids matching, profile selection, systemd EFI variables.
 
 #![no_std]
 #![no_main]
@@ -23,6 +24,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use r_efi::efi;
+use r_efi::protocols::graphics_output::{self, BltPixel};
 use r_efi::protocols::{device_path, load_file, load_file2, loaded_image};
 
 // ---- .sbat (merged/replaced by ukify; revocation metadata for shim) ----
@@ -144,6 +146,7 @@ struct Sections {
     ucode: Option<&'static [u8]>,
     cmdline: Option<&'static [u8]>,
     dtb: Option<&'static [u8]>,
+    splash: Option<&'static [u8]>,
 }
 
 fn rd16(b: &[u8], o: usize) -> Option<usize> {
@@ -185,6 +188,7 @@ fn find_sections(image: &'static [u8]) -> Option<Sections> {
             b".ucode" => s.ucode = Some(data),
             b".cmdline" => s.cmdline = Some(data),
             b".dtb" => s.dtb = Some(data),
+            b".splash" => s.splash = Some(data),
             _ => {}
         }
     }
@@ -248,6 +252,80 @@ fn utf16_cmdline(text: &[u8]) -> Result<(*mut c_void, u32), efi::Status> {
         *d = c;
     }
     Ok((p, u32::try_from(bytes).map_err(|_| efi::Status::INVALID_PARAMETER)?))
+}
+
+// ---- splash ----
+
+fn channel(px: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let v = (px & mask) >> mask.trailing_zeros();
+    let bits = mask.count_ones();
+    (if bits >= 8 { v >> (bits - 8) } else { v << (8 - bits) }) as u8
+}
+
+/// Draw a BMP centred on a black screen, as systemd-stub does. Cropped if larger than the
+/// screen. Anything unexpected (no GOP, other BMP formats) just skips the splash.
+fn show_splash(bmp: &[u8]) -> Option<()> {
+    if bmp.get(..2)? != b"BM" {
+        return None;
+    }
+    let off = rd32(bmp, 10)?;
+    let w = rd32(bmp, 18)? as i32;
+    let h = rd32(bmp, 22)? as i32;
+    let bpp = rd16(bmp, 28)?;
+    let masks = match (bpp, rd32(bmp, 30)?) {
+        (24 | 32, 0) => [0xff0000, 0xff00, 0xff],
+        (32, 3) => [rd32(bmp, 54)? as u32, rd32(bmp, 58)? as u32, rd32(bmp, 62)? as u32],
+        _ => return None,
+    };
+    let top_down = h < 0;
+    let (w, h) = (usize::try_from(w).ok()?, h.unsigned_abs() as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let stride = (w * bpp).div_ceil(32) * 4;
+    let pixels = bmp.get(off..off.checked_add(stride.checked_mul(h)?)?)?;
+
+    let mut guid = graphics_output::PROTOCOL_GUID;
+    let mut p: *mut c_void = null_mut();
+    let r = (bs().locate_protocol)(&mut guid, null_mut(), &mut p);
+    if r.is_error() || p.is_null() {
+        return None;
+    }
+    let gop = p as *mut graphics_output::Protocol;
+    // SAFETY: firmware GOP instance; mode and info describe the current video mode
+    let (hres, vres) = unsafe {
+        let mode = (*gop).mode;
+        if mode.is_null() || (*mode).info.is_null() {
+            return None;
+        }
+        let info = &*(*mode).info;
+        (info.horizontal_resolution as usize, info.vertical_resolution as usize)
+    };
+    let (cw, ch) = (w.min(hres), h.min(vres));
+    let bytes = cw * ch * 4;
+    let buf = alloc_pages(bytes, efi::LOADER_DATA).ok()? as *mut BltPixel;
+    // SAFETY: page allocation of at least cw * ch pixels
+    let out = unsafe { core::slice::from_raw_parts_mut(buf, cw * ch) };
+    let step = bpp / 8;
+    for y in 0..ch {
+        let row = &pixels[(if top_down { y } else { h - 1 - y }) * stride..];
+        for x in 0..cw {
+            let px = &row[x * step..x * step + step];
+            let v = u32::from_le_bytes([px[0], px[1], px[2], if step == 4 { px[3] } else { 0 }]);
+            out[y * cw + x] = BltPixel { blue: channel(v, masks[2]), green: channel(v, masks[1]), red: channel(v, masks[0]), reserved: 0 };
+        }
+    }
+    let mut black = BltPixel { blue: 0, green: 0, red: 0, reserved: 0 };
+    // SAFETY: GOP Blt with a one-pixel fill colour, then our buffer of cw x ch pixels
+    unsafe {
+        let _ = ((*gop).blt)(gop, &mut black, graphics_output::BLT_VIDEO_FILL, 0, 0, 0, 0, hres, vres, 0);
+        let _ = ((*gop).blt)(gop, buf, graphics_output::BLT_BUFFER_TO_VIDEO, 0, 0, (hres - cw) / 2, (vres - ch) / 2, cw, ch, 0);
+    }
+    let _ = (bs().free_pages)(buf as usize as efi::PhysicalAddress, bytes.div_ceil(4096).max(1));
+    Some(())
 }
 
 // ---- initrd via LoadFile2 ----
@@ -400,6 +478,10 @@ pub extern "efiapi" fn efi_main(image: efi::Handle, system_table: *mut efi::Syst
     let Some(linux) = s.linux else {
         return fail("no .linux section: this stub must be built into a UKI (ukigen / eukify build)", efi::Status::NOT_FOUND);
     };
+
+    if let Some(splash) = s.splash {
+        let _ = show_splash(splash);
+    }
 
     let sb = secure_boot();
     let cmdline = match (loader_options(li), s.cmdline) {
