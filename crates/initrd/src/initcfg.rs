@@ -48,6 +48,7 @@ pub struct InitConfig {
     pub tpm2_timeout: i64,
     pub fido2_timeout: i64,
     pub password_echo: String,
+    pub prompt_after_force_load: bool,
 }
 
 /// Would yaml.v3 resolve this plain scalar as an int or float?
@@ -356,6 +357,9 @@ impl InitConfig {
         }
         if !self.password_echo.is_empty() {
             kv(&mut o, 0, "password_echo", &self.password_echo);
+        }
+        if self.prompt_after_force_load {
+            o.push_str("prompt_after_force_load: true\n");
         }
         if o.is_empty() {
             o.push_str("{}\n");

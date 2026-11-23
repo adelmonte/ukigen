@@ -53,6 +53,7 @@ pub struct Config {
     pub tpm2timeout: u64,
     pub fido2timeout: u64,
     pub password_echo: String,
+    pub prompt_after_force_load: bool,
 }
 
 impl Config {

@@ -447,6 +447,9 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     let mut force: Vec<String> = s.config.modulesforceload.clone();
     force.extend(extra_force);
     let force_wg = modules::load(&force);
+    if s.config.prompt_after_force_load {
+        let _ = modules::FORCE_LOADED.set(force_wg.clone());
+    }
     if s.config.enableplymouth {
         if cfg!(feature = "plymouth") {
             force_wg.wait(); // DRM drivers are force-loaded for plymouth

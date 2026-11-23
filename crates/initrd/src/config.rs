@@ -127,6 +127,8 @@ pub struct UserConfig {
     pub pin_delay: String,
     #[serde(deserialize_with = "lenient_string")]
     pub password_echo: String,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub prompt_after_force_load: bool,
     pub serialize_tokens: Option<SerializeTokens>,
 }
 

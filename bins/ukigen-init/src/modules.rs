@@ -9,6 +9,10 @@ use crate::sync::WaitGroup;
 
 pub const MODULES_DIR: &str = "/usr/lib/modules";
 
+/// modules_force_load in flight, set when prompt_after_force_load is on; the passphrase prompt
+/// waits on it so a DRM driver taking over the framebuffer doesn't blank the prompt mid-typing.
+pub static FORCE_LOADED: std::sync::OnceLock<WaitGroup> = std::sync::OnceLock::new();
+
 #[derive(Default)]
 pub struct ModState {
     loaded: HashSet<String>,

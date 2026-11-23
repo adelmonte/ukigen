@@ -110,6 +110,7 @@ pub struct GenConfig {
     pub tpm2_timeout: i64,
     pub fido2_timeout: i64,
     pub password_echo: String,
+    pub prompt_after_force_load: bool,
 }
 
 fn parse_mac(s: &str) -> Option<[u8; 6]> {
@@ -209,6 +210,7 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         tpm2_timeout: 0,
         fido2_timeout: 0,
         password_echo: u.password_echo.clone(),
+        prompt_after_force_load: u.prompt_after_force_load,
     };
     validate_password_echo(&c.password_echo)?;
     if let Some(n) = &u.network {
@@ -781,6 +783,7 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         tpm2_timeout: conf.tpm2_timeout,
         fido2_timeout: conf.fido2_timeout,
         password_echo: conf.password_echo.clone(),
+        prompt_after_force_load: conf.prompt_after_force_load,
         network: None,
     };
     match conf.net_type {

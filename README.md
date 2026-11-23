@@ -157,7 +157,7 @@ cmdline = "root=UUID=... rw"
 <details>
 <summary>Configuration: booster.yaml and the kernel command line</summary>
 
-`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `password_echo`, `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
+`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `password_echo`, `prompt_after_force_load` (ukigen-only), `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
 
 `/etc/crypttab` entries marked `x-initrd.attach` are included. ukigen-init honours `keyfile`, `keyfile-offset`, `keyfile-size`, `header=`, `key-slot=`, `tries=`, `nofail`, `discard`, `no-read-workqueue`, `no-write-workqueue`, `same-cpu-crypt`, `submit-from-crypt-cpus` and `token-timeout=`.
 
@@ -174,6 +174,8 @@ Kernel command line understood by ukigen-init:
 | `booster.log=` (`debug`, `info`, `warning`, `console`), `booster.debug`, `quiet` | logging |
 
 Passphrase prompt: keys are typed raw; Backspace deletes a character, Ctrl-U clears the line, and Tab cycles the echo mode through `password_echo` (default `asterisks,silent,plaintext`; the first entry is the starting mode).
+
+With `prompt_after_force_load: true` the prompt waits (up to 10 s) for `modules_force_load` to finish loading. Force-load a DRM driver such as `xe`, `i915` or `amdgpu` and it takes over the framebuffer before the prompt is drawn instead of blanking it mid-typing, and its probe is done by the time you press Enter. Off by default.
 
 Images are written 0600 (booster uses 0644), because they can contain keyfiles and SSH host keys.
 

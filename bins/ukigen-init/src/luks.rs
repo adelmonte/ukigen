@@ -61,6 +61,10 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &Atom
     if let Some(v) = try_cached(d, slots) {
         return Some(v);
     }
+    if let Some(wg) = modules::FORCE_LOADED.get()
+        && !wg.wait_timeout(Duration::from_secs(10)) {
+            warning!("force-loaded modules still loading after 10s, showing the prompt anyway");
+        }
     let mut attempts = 0;
     let mut prefix = "";
     loop {
