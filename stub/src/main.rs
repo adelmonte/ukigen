@@ -29,7 +29,7 @@ use r_efi::protocols::{device_path, load_file, load_file2, loaded_image};
 
 // ---- .sbat (merged/replaced by ukify; revocation metadata for shim) ----
 
-const SBAT_TEXT: &[u8] = b"sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\nukigen-stub,1,ukigen,ukigen-stub,0.1.1,-\n";
+const SBAT_TEXT: &[u8] = b"sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\nukigen-stub,1,ukigen,ukigen-stub,0.1.2,-\n";
 #[used]
 #[unsafe(link_section = ".sbat")]
 static SBAT: [u8; SBAT_TEXT.len()] = {
