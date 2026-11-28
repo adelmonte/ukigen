@@ -697,6 +697,10 @@ pub fn read_modprobe_options() -> Result<HashMap<String, String>, Error> {
         ents.sort_by_key(|e| e.file_name());
         for e in ents {
             let p = e.path();
+            // modprobe(8) reads only *.conf; backups like foo.conf.bak are ignored
+            if p.extension().is_none_or(|x| x != "conf") {
+                continue;
+            }
             let content = std::fs::read_to_string(&p).map_err(|err| Error::io(&p, err))?;
             parse_modprobe(&content, &mut options)
                 .map_err(|err| Error::msg(format!("{}: {err}", p.display())))?;
