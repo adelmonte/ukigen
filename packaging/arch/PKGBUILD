@@ -14,7 +14,7 @@ _compat_symlinks=${UKIGEN_COMPAT_SYMLINKS:-1}
 _native_hooks=${UKIGEN_NATIVE_HOOKS:-1}
 
 pkgname=ukigen
-pkgver=0.1.5
+pkgver=0.1.6
 pkgrel=1
 pkgdesc='Fast UKI and initramfs builder; drop-in for ukify/eukify and booster'
 arch=('x86_64' 'aarch64')
