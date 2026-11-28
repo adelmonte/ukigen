@@ -24,7 +24,7 @@ pub struct Settings {
     /// Kernel command line: text or @file.
     pub cmdline: Option<String>,
     pub splash: Option<String>,
-    /// auto | all | none
+    /// auto | all | none | host (auto, Intel cut down to this CPU)
     pub microcode: Option<String>,
     /// "builtin" (generate in memory) or a file path template ({pkgbase}, {kver}).
     pub initrd: Option<String>,
@@ -215,6 +215,27 @@ fn default_cmdline() -> Option<Content> {
     Some(Content::Text(filtered.join(" ")))
 }
 
+fn host_microcode(files: Vec<PathBuf>, tmp: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for p in files {
+        if p.file_name() != Some("intel-ucode.img".as_ref()) {
+            out.push(p);
+            continue;
+        }
+        let img = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let sig = ukigen_initrd::ucode::cpu_signature();
+        match ukigen_initrd::ucode::host_only(&img, sig).map_err(|e| format!("{}: {}", p.display(), e.0))? {
+            Some(host) => {
+                let h = tmp.join("intel-ucode-host.img");
+                std::fs::write(&h, host).map_err(|e| format!("{}: {e}", h.display()))?;
+                out.push(h);
+            }
+            None => eprintln!("ukigen: {}: no updates for CPU signature {sig:#x}", p.display()),
+        }
+    }
+    Ok(out)
+}
+
 fn microcode_files(mode: &str) -> Vec<PathBuf> {
     let intel = PathBuf::from("/boot/intel-ucode.img");
     let amd = PathBuf::from("/boot/amd-ucode.img");
@@ -403,6 +424,11 @@ fn build_one(j: &Job, esp: Result<&PathBuf, &String>, o: &RunOpts) -> Result<(),
     let mut initrd_files: Vec<PathBuf> = Vec::new();
     let mut microcode: Option<PathBuf> = None;
     let tmp = ukigen_core::util::TempDir::new().map_err(|e| e.to_string())?;
+    let ucode = if s.microcode.as_deref() == Some("host") {
+        host_microcode(ucode, tmp.path())?
+    } else {
+        ucode
+    };
     if !ucode.is_empty() {
         if ucode_section && ucode.len() == 1 {
             microcode = Some(ucode[0].clone());

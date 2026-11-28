@@ -20,6 +20,7 @@ commands:
   inspect FILE       show UKI sections
   ukify ...          full ukify/eukify command line
   booster ...        full booster command line (build, ls, cat, unpack)
+  microcode IN OUT   write the Intel microcode image IN cut down to this CPU's updates
 
 run/list/hook/remove options:
   -k, --kernel NAME  only this pkgbase or kernel version (repeatable)
@@ -84,6 +85,15 @@ fn parse_run_opts(args: &[String]) -> Result<run::RunOpts, String> {
     Ok(o)
 }
 
+fn host_microcode(input: &Path, output: &Path) -> Result<(), String> {
+    let img = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let sig = ukigen_initrd::ucode::cpu_signature();
+    let out = ukigen_initrd::ucode::host_only(&img, sig)
+        .map_err(|e| format!("{}: {}", input.display(), e.0))?
+        .ok_or_else(|| format!("{}: no updates for CPU signature {sig:#x}", input.display()))?;
+    std::fs::write(output, out).map_err(|e| format!("{}: {e}", output.display()))
+}
+
 fn read_stdin() -> String {
     let mut s = String::new();
     let _ = std::io::stdin().read_to_string(&mut s);
@@ -129,6 +139,10 @@ fn ukigen_main(args: &[String]) -> i32 {
             let rest = if phase == "record" { rest } else { &rest[1..] };
             parse_run_opts(rest).and_then(|o| run::remove(&o, &read_stdin(), phase))
         }
+        "microcode" => match rest {
+            [i, o] => host_microcode(Path::new(i), Path::new(o)),
+            _ => Err(format!("usage: ukigen microcode IN OUT\n\n{USAGE}")),
+        },
         "list" => parse_run_opts(rest).and_then(|mut o| {
             o.dry_run = true;
             run::run(&o)

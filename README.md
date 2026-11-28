@@ -112,6 +112,8 @@ ukigen build --output=/boot/linux.efi --linux="/usr/lib/modules/$KVER/vmlinuz" -
   --microcode=/boot/intel-ucode.img --initrd="$INITRD" --cmdline="root=UUID=... rw quiet"
 ```
 
+`ukigen microcode /boot/intel-ucode.img OUT` writes the Intel microcode image cut down to this CPU's updates (a few hundred KB instead of ~16 MB), for `--microcode=OUT`. Run it again after changing the CPU.
+
 Pass `--init-binary /usr/lib/ukigen/init` explicitly: while booster is still installed, the default is booster's own init. The output is written atomically, so a failed build leaves the previous UKI in place. Test a new setup with a one-time boot entry first: `efibootmgr -C … -l '\test.efi'` then `efibootmgr -n XXXX`. The firmware boots it once and goes back to the normal entry on the next reboot.
 
 </details>
@@ -128,7 +130,7 @@ Only used by native mode. Every key is optional. `[kernel.<pkgbase>]` overrides 
 | `name` | `"{os_id}-{pkgbase}{suffix}.efi"` | file name; also `{kver}` |
 | `cmdline` | `/etc/kernel/cmdline`, else `/usr/lib/kernel/cmdline`, else `/proc/cmdline` minus `BOOT_IMAGE=`/`initrd=` | text or `@file` |
 | `splash` | none | BMP for `.splash`, shown centred on a black screen (24/32-bit uncompressed with ukigen-stub) |
-| `microcode` | `"auto"` | `auto` (this CPU's vendor), `all`, `none`; from `/boot/*-ucode.img` |
+| `microcode` | `"auto"` | `auto` (this CPU's vendor), `all`, `none`, `host` (`auto`, with Intel microcode cut down to this CPU's updates); from `/boot/*-ucode.img` |
 | `initrd` | `"builtin"` | `builtin` = generate in memory; or a file template like `"/boot/booster-{pkgbase}.img"` to use another generator's image |
 | `extra_initrd` | `[]` | more initrd files appended after the main one |
 | `booster_config` | `"/etc/booster.yaml"` | generator config |
@@ -157,7 +159,7 @@ cmdline = "root=UUID=... rw"
 <details>
 <summary>Configuration: booster.yaml and the kernel command line</summary>
 
-`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `password_echo`, `prompt_after_force_load` (ukigen-only), `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
+`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `password_echo`, `prompt_after_force_load` (ukigen-only), `firmware` (ukigen-only), `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
 
 `/etc/crypttab` entries marked `x-initrd.attach` are included. ukigen-init honours `keyfile`, `keyfile-offset`, `keyfile-size`, `header=`, `key-slot=`, `tries=`, `nofail`, `discard`, `no-read-workqueue`, `no-write-workqueue`, `same-cpu-crypt`, `submit-from-crypt-cpus` and `token-timeout=`.
 
@@ -176,6 +178,8 @@ Kernel command line understood by ukigen-init:
 Passphrase prompt: keys are typed raw; Backspace deletes a character, Ctrl-U clears the line, and Tab cycles the echo mode through `password_echo` (default `asterisks,silent,plaintext`; the first entry is the starting mode).
 
 With `prompt_after_force_load: true` the prompt waits (up to 10 s) for `modules_force_load` to finish loading. Force-load a DRM driver such as `xe`, `i915` or `amdgpu` and it takes over the framebuffer before the prompt is drawn instead of blanking it mid-typing, and its probe is done by the time you press Enter. Off by default.
+
+`firmware` limits the module firmware that goes into the image to the files matching a comma-separated list of patterns (`*` and `?` don't cross `/`). GPU drivers declare firmware for every generation they support, so on a known machine e.g. `firmware: xe/ptl_*, i915/xe3lpd_dmc*` keeps only what an Intel Panther Lake GPU loads. Firmware left out can't be loaded from the initramfs, so check `dmesg` for firmware errors after the first boot. Unset: all of it.
 
 Images are written 0600 (booster uses 0644), because they can contain keyfiles and SSH host keys.
 

@@ -111,6 +111,8 @@ pub struct GenConfig {
     pub fido2_timeout: i64,
     pub password_echo: String,
     pub prompt_after_force_load: bool,
+    /// Patterns for the module firmware to add; empty adds all of it.
+    pub firmware: Vec<String>,
 }
 
 fn parse_mac(s: &str) -> Option<[u8; 6]> {
@@ -211,8 +213,14 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         fido2_timeout: 0,
         password_echo: u.password_echo.clone(),
         prompt_after_force_load: u.prompt_after_force_load,
+        firmware: parse_comma_list(&u.firmware),
     };
     validate_password_echo(&c.password_echo)?;
+    for p in &c.firmware {
+        if crate::glob::matches(p, "").is_err() {
+            return Err(Error::msg(format!("config: invalid firmware pattern {p:?}")));
+        }
+    }
     if let Some(n) = &u.network {
         if n.dhcp {
             c.net_type = NetType::Dhcp;
@@ -427,8 +435,13 @@ fn append_firmware<W: Write>(
     img: &mut Image<W>,
     module: &str,
     fws: &[String],
+    filter: &[String],
 ) -> Result<(), Error> {
     for fw in fws {
+        if !filter.is_empty() && !filter.iter().any(|p| crate::glob::matches(p, fw) == Ok(true)) {
+            debug(&format!("module {module}: firmware {fw} left out (firmware filter)"));
+            continue;
+        }
         match find_fw_file(fw)? {
             None => debug(&format!(
                 "module {module} depends on firmware {fw} but the firmware file does not exist"
@@ -439,7 +452,11 @@ fn append_firmware<W: Write>(
     Ok(())
 }
 
-fn add_modules_to_image<W: Write>(k: &Kmod, img: &mut Image<W>) -> Result<(), Error> {
+fn add_modules_to_image<W: Write>(
+    k: &Kmod,
+    img: &mut Image<W>,
+    fw_filter: &[String],
+) -> Result<(), Error> {
     let builtin_fw = k.builtin_firmware()?;
     let mut builtin: Vec<&String> = k
         .required
@@ -455,7 +472,7 @@ fn add_modules_to_image<W: Write>(k: &Kmod, img: &mut Image<W>) -> Result<(), Er
     loadable.sort();
     for m in &builtin {
         if let Some(f) = builtin_fw.get(*m) {
-            append_firmware(img, m, f)?;
+            append_firmware(img, m, f, fw_filter)?;
         }
     }
 
@@ -486,7 +503,7 @@ fn add_modules_to_image<W: Write>(k: &Kmod, img: &mut Image<W>) -> Result<(), Er
     for (i, m) in loadable.iter().enumerate() {
         let (content, fws) = results[i].lock().unwrap().take().unwrap()?;
         img.append_content(&format!("/usr/lib/modules/{m}.ko"), 0o644, &content)?;
-        append_firmware(img, m, &fws)?;
+        append_firmware(img, m, &fws, fw_filter)?;
     }
     for m in &k.host_modules {
         if !k.required.contains(m) {
@@ -716,7 +733,7 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
     }
 
     k.resolve_dependencies()?;
-    add_modules_to_image(&k, &mut img)?;
+    add_modules_to_image(&k, &mut img, &conf.firmware)?;
 
     let aliases = if conf.append_all_modaliases {
         k.aliases.clone()

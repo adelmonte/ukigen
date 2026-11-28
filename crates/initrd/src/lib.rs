@@ -12,6 +12,7 @@ pub mod image;
 pub mod initcfg;
 pub mod kmod;
 pub mod log;
+pub mod ucode;
 
 use std::path::Path;
 

@@ -129,6 +129,8 @@ pub struct UserConfig {
     pub password_echo: String,
     #[serde(deserialize_with = "lenient_bool")]
     pub prompt_after_force_load: bool,
+    #[serde(deserialize_with = "lenient_string")]
+    pub firmware: String,
     pub serialize_tokens: Option<SerializeTokens>,
 }
 
