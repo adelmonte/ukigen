@@ -16,6 +16,44 @@ const DEFAULT_ECHO: &[Echo] = &[Echo::Asterisks, Echo::Silent, Echo::Plaintext];
 
 static ECHO_CYCLE: OnceLock<Vec<Echo>> = OnceLock::new();
 
+/// Indicators shown in front of every prompt (password_caps_warning, password_layout).
+#[derive(Debug, Default)]
+struct Indicators {
+    caps: bool,
+    layout: String,
+}
+
+static INDICATORS: OnceLock<Indicators> = OnceLock::new();
+
+pub fn set_indicators(caps: bool, layout: &str) {
+    let _ = INDICATORS.set(Indicators { caps, layout: layout.to_string() });
+}
+
+const KDGKBLED: libc::c_ulong = 0x4B64;
+const LED_CAP: libc::c_char = 0x04;
+
+/// Caps Lock state of the console keyboard (the lock flag, not the LED).
+fn caps_lock_on() -> bool {
+    let mut flags: libc::c_char = 0;
+    // KDGKBLED writes one char into `flags`
+    crate::sys::ioctl_ptr(&std::io::stdin(), KDGKBLED, &mut flags).is_ok() && flags & LED_CAP != 0
+}
+
+/// `prompt` with the configured indicators in front; also returns the Caps Lock state it used.
+fn decorate(prompt: &str) -> (String, bool) {
+    let Some(ind) = INDICATORS.get() else { return (prompt.to_string(), false) };
+    let caps = ind.caps && caps_lock_on();
+    let mut s = String::new();
+    if caps {
+        s.push_str("[CAPS LOCK] ");
+    }
+    if !ind.layout.is_empty() {
+        s.push_str(&format!("[{}] ", ind.layout));
+    }
+    s.push_str(prompt);
+    (s, caps)
+}
+
 /// password_echo from the init config: an ordered list of echo modes. The prompt starts in the
 /// first one and Tab advances through the list, wrapping. Empty means asterisks,silent,plaintext.
 pub fn parse_echo(val: &str) -> Option<Vec<Echo>> {
@@ -93,8 +131,9 @@ const MAX_PASSPHRASE: usize = 512;
 /// method won while we were waiting for the user).
 pub fn ask_password_cancellable(prompt: &str, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
     use std::sync::atomic::Ordering;
+    let (mut shown, mut caps) = decorate(prompt);
     if crate::plymouth::enabled() {
-        match crate::plymouth::ask_password(prompt, cancel) {
+        match crate::plymouth::ask_password(&shown, cancel) {
             Ok(r) => return Ok(r),
             Err(e) => crate::log::warning!("Plymouth password prompt failed: {e}, falling back to console"),
         }
@@ -103,7 +142,7 @@ pub fn ask_password_cancellable(prompt: &str, cancel: &std::sync::atomic::Atomic
         // hold the console only while printing; logging must not stall behind a prompt
         let _g = CONSOLE.lock().unwrap();
         let mut o = std::io::stdout().lock();
-        write!(o, "{prompt} ")?;
+        write!(o, "{shown} ")?;
         o.flush()?;
     }
     let cycle = ECHO_CYCLE.get().map(Vec::as_slice).unwrap_or(DEFAULT_ECHO);
@@ -119,6 +158,10 @@ pub fn ask_password_cancellable(prompt: &str, cancel: &std::sync::atomic::Atomic
         let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd.
         let pr = unsafe { libc::poll(&mut pfd, 1, 100) };
+        if INDICATORS.get().is_some_and(|i| i.caps) && caps_lock_on() != caps {
+            (shown, caps) = decorate(prompt);
+            redraw(&shown, &line, mode);
+        }
         if pr == 0 {
             continue;
         }
@@ -153,14 +196,14 @@ pub fn ask_password_cancellable(prompt: &str, cancel: &std::sync::atomic::Atomic
             _ => continue,
         }
         if mode != Echo::Silent || b[0] == b'\t' {
-            redraw(prompt, &line, mode);
+            redraw(&shown, &line, mode);
         }
     };
     zeroize::Zeroize::zeroize(&mut b);
     let _ = crate::sys::set_password_mode(false);
     if mode == Echo::Plaintext {
         // don't leave the passphrase on screen or in scrollback-visible state
-        redraw(prompt, &[], Echo::Silent);
+        redraw(&shown, &[], Echo::Silent);
     }
     print_line("");
     res.map(|done| done.then_some(line))

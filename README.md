@@ -159,7 +159,7 @@ cmdline = "root=UUID=... rw"
 <details>
 <summary>Configuration: booster.yaml and the kernel command line</summary>
 
-`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `password_echo`, `prompt_after_force_load` (ukigen-only), `firmware` (ukigen-only), `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
+`/etc/booster.yaml` is read exactly as booster reads it, and an existing file works as-is. Supported keys: `modules`, `modules_force_load`, `universal`, `append_all_modaliases`, `compression` (zstd, gzip, xz, lz4, none), `strip`, `extra_files`, `mount_timeout`, `enable_lvm`, `enable_mdraid`, `mdraid_config_path`, `crypttab_path`, `enable_fido2`, `serialize_tokens`, `token_timeout`, `pin_delay`, `password_echo`, `prompt_after_force_load` (ukigen-only), `password_prompt`, `password_caps_warning`, `password_layout`, `password_lockout`, `password_lockout_time` (ukigen-only), `firmware` (ukigen-only), `enable_virtual_console`, `vconsole`, `enable_zfs`, `zfs_import_params`, `zfs_cache_path`, `enable_plymouth`, `network` (`interfaces`, `dhcp`, `ip`, `gateway`, `dns_servers`, `ssh_host_key`, `ssh_authorized_keys`, `ssh_listen`).
 
 `/etc/crypttab` entries marked `x-initrd.attach` are included. ukigen-init honours `keyfile`, `keyfile-offset`, `keyfile-size`, `header=`, `key-slot=`, `tries=`, `nofail`, `discard`, `no-read-workqueue`, `no-write-workqueue`, `same-cpu-crypt`, `submit-from-crypt-cpus` and `token-timeout=`.
 
@@ -176,6 +176,16 @@ Kernel command line understood by ukigen-init:
 | `booster.log=` (`debug`, `info`, `warning`, `console`), `booster.debug`, `quiet` | logging |
 
 Passphrase prompt: keys are typed raw; Backspace deletes a character, Ctrl-U clears the line, and Tab cycles the echo mode through `password_echo` (default `asterisks,silent,plaintext`; the first entry is the starting mode).
+
+Prompt options (all ukigen-only, all off by default):
+
+| Key | Effect |
+|---|---|
+| `password_prompt` | Prompt text, default `Enter passphrase for {name}:`. `{name}` is the mapping name, `{label}` the LUKS2 label (the mapping name when the header has none). E.g. `password_prompt: "Unlock:"` |
+| `password_caps_warning` | Shows `[CAPS LOCK]` in front of the prompt while Caps Lock is on (also for TPM2/FIDO2 PIN prompts) |
+| `password_layout` | Shows the console keymap in front of the prompt, e.g. `[de]`: `KEYMAP` from `/etc/vconsole.conf` with `vconsole: true`, otherwise `us` |
+| `password_lockout` | After this many wrong passphrases in a row the prompt is blocked for `password_lockout_time`, then you can try again. The prompt counts down the attempts left (`(2 left)`) after the first wrong one. `rd.luks.tries` still caps the total |
+| `password_lockout_time` | Lockout duration, default `30s` |
 
 With `prompt_after_force_load: true` the prompt waits (up to 10 s) for `modules_force_load` to finish loading. Force-load a DRM driver such as `xe`, `i915` or `amdgpu` and it takes over the framebuffer before the prompt is drawn instead of blanking it mid-typing, and its probe is done by the time you press Enter. Off by default.
 

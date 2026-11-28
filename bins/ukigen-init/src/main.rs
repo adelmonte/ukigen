@@ -351,6 +351,8 @@ fn boost(start: (u64, u64)) -> Result<(), BootError> {
     let text = std::fs::read_to_string(config::PATH).map_err(|e| format!("open {}: {e}", config::PATH))?;
     let cfg = config::Config::parse(&text)?;
     console::set_echo_cycle(&cfg.password_echo);
+    console::set_indicators(cfg.password_caps_warning, &cfg.password_layout);
+    luks::set_prompt_config(&cfg.password_prompt, cfg.password_lockout, cfg.password_lockout_time);
 
     block::mount_dir("dev", "/dev", "devtmpfs", libc::MS_NOSUID, "mode=0755")?;
     log::open_kmsg();

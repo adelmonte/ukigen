@@ -54,6 +54,11 @@ pub struct Config {
     pub fido2timeout: u64,
     pub password_echo: String,
     pub prompt_after_force_load: bool,
+    pub password_prompt: String,
+    pub password_caps_warning: bool,
+    pub password_layout: String,
+    pub password_lockout: u32,
+    pub password_lockout_time: u64,
 }
 
 impl Config {
@@ -75,5 +80,15 @@ mod tests {
         assert_eq!(c.moduledependencies["sr_mod"], ["cdrom"]);
         assert!(c.builtinmodules["8250"]);
         assert_eq!(c.mounttimeout, 30);
+    }
+
+    #[test]
+    fn parses_password_prompt_options() {
+        let y = "password_prompt: \"Unlock:\"\npassword_caps_warning: true\npassword_layout: de\npassword_lockout: 3\npassword_lockout_time: 30\n";
+        let c = super::Config::parse(y).unwrap();
+        assert_eq!(c.password_prompt, "Unlock:");
+        assert!(c.password_caps_warning);
+        assert_eq!(c.password_layout, "de");
+        assert_eq!((c.password_lockout, c.password_lockout_time), (3, 30));
     }
 }

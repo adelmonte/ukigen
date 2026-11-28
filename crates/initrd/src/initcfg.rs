@@ -19,6 +19,8 @@ pub struct InitNetwork {
 #[derive(Debug, Default, Clone)]
 pub struct VirtualConsole {
     pub keymap_file: String,
+    /// KEYMAP name from vconsole.conf; not emitted, only feeds password_layout.
+    pub keymap: String,
     pub utf: bool,
     pub font_file: String,
     pub font_map_file: String,
@@ -49,6 +51,11 @@ pub struct InitConfig {
     pub fido2_timeout: i64,
     pub password_echo: String,
     pub prompt_after_force_load: bool,
+    pub password_prompt: String,
+    pub password_caps_warning: bool,
+    pub password_layout: String,
+    pub password_lockout: u32,
+    pub password_lockout_time: i64,
 }
 
 /// Would yaml.v3 resolve this plain scalar as an int or float?
@@ -361,6 +368,19 @@ impl InitConfig {
         if self.prompt_after_force_load {
             o.push_str("prompt_after_force_load: true\n");
         }
+        if !self.password_prompt.is_empty() {
+            kv(&mut o, 0, "password_prompt", &self.password_prompt);
+        }
+        if self.password_caps_warning {
+            o.push_str("password_caps_warning: true\n");
+        }
+        if !self.password_layout.is_empty() {
+            kv(&mut o, 0, "password_layout", &self.password_layout);
+        }
+        if self.password_lockout != 0 {
+            let _ = writeln!(o, "password_lockout: {}", self.password_lockout);
+            let _ = writeln!(o, "password_lockout_time: {}", self.password_lockout_time);
+        }
         if o.is_empty() {
             o.push_str("{}\n");
         }
@@ -407,6 +427,22 @@ mod tests {
         assert_eq!(
             y,
             "network:\n    interfaces:\n        - - 0\n          - 17\n          - 34\n          - 51\n          - 68\n          - 85\n    dhcp: true\nmoduledependencies:\n    sr_mod:\n        - cdrom\nmodulesforceload:\n    - nvme\nkernel: 7.3.5-arch1-1\nmounttimeout: 30\nserializetokens: true\n"
+        );
+    }
+
+    #[test]
+    fn password_prompt_options() {
+        let c = InitConfig {
+            password_prompt: "Unlock:".into(),
+            password_caps_warning: true,
+            password_layout: "de".into(),
+            password_lockout: 3,
+            password_lockout_time: 30,
+            ..Default::default()
+        };
+        assert_eq!(
+            c.to_yaml(),
+            "password_prompt: \"Unlock:\"\npassword_caps_warning: true\npassword_layout: de\npassword_lockout: 3\npassword_lockout_time: 30\n"
         );
     }
 }

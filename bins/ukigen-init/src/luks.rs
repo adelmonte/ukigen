@@ -3,7 +3,7 @@
 //! keyboard so a recovery passphrase always works.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use ukigen_luks::{Device, Error as LErr, Volume};
@@ -20,6 +20,58 @@ use crate::{console, modules, sys};
 
 static PASS_CACHE: Mutex<Vec<Zeroizing<Vec<u8>>>> = Mutex::new(Vec::new());
 static KEYBOARD: Mutex<()> = Mutex::new(());
+
+const DEFAULT_PROMPT: &str = "Enter passphrase for {name}:";
+
+/// password_prompt / password_lockout / password_lockout_time from the init config.
+#[derive(Debug, Default)]
+struct PromptConfig {
+    template: String,
+    lockout: u32,
+    lockout_time: u64,
+}
+
+static PROMPT: OnceLock<PromptConfig> = OnceLock::new();
+
+pub fn set_prompt_config(template: &str, lockout: u32, lockout_time: u64) {
+    let template = if template.is_empty() { DEFAULT_PROMPT } else { template };
+    let _ = PROMPT.set(PromptConfig { template: template.to_string(), lockout, lockout_time });
+}
+
+/// Expand {name} and {label} (the LUKS2 label, or the mapping name when there is none).
+fn prompt_text(template: &str, name: &str, label: &str) -> String {
+    let label = if label.is_empty() { name } else { label };
+    template.replace("{name}", name).replace("{label}", label)
+}
+
+/// Block the prompt for `secs` with a countdown, then drop anything typed meanwhile.
+/// False if another unlock method won while waiting.
+fn lockout_wait(secs: u64, cancel: &AtomicBool) -> bool {
+    let plymouth = crate::plymouth::enabled();
+    for left in (1..=secs).rev() {
+        let msg = format!("   Too many attempts, try again in {left}s");
+        if plymouth {
+            console::status(&msg);
+        } else {
+            console::print(&format!("\r\x1b[K{msg}"));
+        }
+        for _ in 0..10 {
+            if cancel.load(Ordering::Relaxed) {
+                console::print("\r\x1b[K");
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if plymouth {
+        console::status("");
+    } else {
+        console::print("\r\x1b[K");
+    }
+    // SAFETY: tcflush on stdin has no memory effects.
+    unsafe { libc::tcflush(0, libc::TCIFLUSH) };
+    true
+}
 
 #[cfg_attr(not(any(feature = "tpm2", feature = "fido2")), allow(dead_code))]
 /// Serializes everything that reads from the keyboard (passphrases, PINs).
@@ -65,7 +117,12 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &Atom
         && !wg.wait_timeout(Duration::from_secs(10)) {
             warning!("force-loaded modules still loading after 10s, showing the prompt anyway");
         }
+    let cfg = PROMPT.get();
+    let template = cfg.map_or(DEFAULT_PROMPT, |c| c.template.as_str());
+    let lockout = cfg.map_or(0, |c| c.lockout);
+    let text = prompt_text(template, name, &d.label);
     let mut attempts = 0;
+    let mut failures = 0; // since the last lockout
     let mut prefix = "";
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -75,7 +132,15 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &Atom
             warning!("maximum passphrase attempts ({max_tries}) reached for {name}");
             return None;
         }
-        let pass = match console::ask_password_cancellable(&format!("{prefix}Enter passphrase for {name}:"), cancel) {
+        let mut counter = String::new();
+        if lockout > 0 && failures > 0 {
+            let mut left = lockout - failures;
+            if max_tries > 0 {
+                left = left.min(max_tries - attempts);
+            }
+            counter = format!("({left} left) ");
+        }
+        let pass = match console::ask_password_cancellable(&format!("{prefix}{counter}{text}"), cancel) {
             Ok(Some(p)) => p,
             Ok(None) => return None, // a token unlocked the device meanwhile
             Err(e) => {
@@ -92,6 +157,14 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &Atom
         }
         prefix = "Incorrect passphrase — ";
         console::print_line("   Incorrect passphrase, please try again");
+        failures += 1;
+        if lockout > 0 && failures >= lockout && !(max_tries > 0 && attempts >= max_tries) {
+            if !lockout_wait(cfg.map_or(30, |c| c.lockout_time), cancel) {
+                return None;
+            }
+            failures = 0;
+            prefix = "";
+        }
     }
 }
 
@@ -280,3 +353,16 @@ pub fn unreachable_mapper_name() -> Option<String> {
     Some(name.to_string())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_placeholders() {
+        assert_eq!(prompt_text(DEFAULT_PROMPT, "root", ""), "Enter passphrase for root:");
+        assert_eq!(prompt_text("Unlock:", "root", "crypt"), "Unlock:");
+        assert_eq!(prompt_text("Unlock {label}:", "luks-1234", "crypt"), "Unlock crypt:");
+        assert_eq!(prompt_text("Unlock {label}:", "luks-1234", ""), "Unlock luks-1234:");
+    }
+}

@@ -130,6 +130,16 @@ pub struct UserConfig {
     #[serde(deserialize_with = "lenient_bool")]
     pub prompt_after_force_load: bool,
     #[serde(deserialize_with = "lenient_string")]
+    pub password_prompt: String,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub password_caps_warning: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub password_layout: bool,
+    #[serde(deserialize_with = "lenient_string")]
+    pub password_lockout: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub password_lockout_time: String,
+    #[serde(deserialize_with = "lenient_string")]
     pub firmware: String,
     pub serialize_tokens: Option<SerializeTokens>,
 }

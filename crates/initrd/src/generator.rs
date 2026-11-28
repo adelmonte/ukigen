@@ -111,6 +111,11 @@ pub struct GenConfig {
     pub fido2_timeout: i64,
     pub password_echo: String,
     pub prompt_after_force_load: bool,
+    pub password_prompt: String,
+    pub password_caps_warning: bool,
+    pub password_layout: bool,
+    pub password_lockout: u32,
+    pub password_lockout_time: i64,
     /// Patterns for the module firmware to add; empty adds all of it.
     pub firmware: Vec<String>,
 }
@@ -213,9 +218,34 @@ pub fn read_config(flags: &BuildFlags) -> Result<GenConfig, Error> {
         fido2_timeout: 0,
         password_echo: u.password_echo.clone(),
         prompt_after_force_load: u.prompt_after_force_load,
+        password_prompt: u.password_prompt.clone(),
+        password_caps_warning: u.password_caps_warning,
+        password_layout: u.password_layout,
+        password_lockout: 0,
+        password_lockout_time: 0,
         firmware: parse_comma_list(&u.firmware),
     };
     validate_password_echo(&c.password_echo)?;
+    if !u.password_lockout.is_empty() {
+        c.password_lockout = u.password_lockout.trim().parse().map_err(|_| {
+            Error::msg(format!(
+                "config: password_lockout must be a number of attempts, got {:?}",
+                u.password_lockout
+            ))
+        })?;
+    }
+    if c.password_lockout > 0 {
+        let t = if u.password_lockout_time.is_empty() { "30s" } else { &u.password_lockout_time };
+        let d = parse_duration(t).map_err(|e| {
+            Error::msg(format!("config: unable to parse password_lockout_time value {t:?}: {e}"))
+        })?;
+        if d < 1_000_000_000 {
+            return Err(Error::msg(format!(
+                "config: password_lockout_time must be at least 1s, got {t:?}"
+            )));
+        }
+        c.password_lockout_time = (d / 1_000_000_000) as i64;
+    }
     for p in &c.firmware {
         if crate::glob::matches(p, "").is_err() {
             return Err(Error::msg(format!("config: invalid firmware pattern {p:?}")));
@@ -767,6 +797,16 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         None
     };
 
+    // the console falls back to the kernel's built-in keymap (us) without a vconsole KEYMAP
+    let password_layout = if conf.password_layout {
+        vconsole
+            .as_ref()
+            .map(|v| v.keymap.clone())
+            .filter(|k| !k.is_empty())
+            .unwrap_or_else(|| "us".into())
+    } else {
+        String::new()
+    };
     let mut ic = InitConfig {
         mount_timeout: conf.timeout_secs,
         kernel: conf.kernel_version.clone(),
@@ -801,6 +841,11 @@ pub fn generate<W: Write>(conf: &mut GenConfig, w: W) -> Result<W, Error> {
         fido2_timeout: conf.fido2_timeout,
         password_echo: conf.password_echo.clone(),
         prompt_after_force_load: conf.prompt_after_force_load,
+        password_prompt: conf.password_prompt.clone(),
+        password_caps_warning: conf.password_caps_warning,
+        password_layout,
+        password_lockout: conf.password_lockout,
+        password_lockout_time: conf.password_lockout_time,
         network: None,
     };
     match conf.net_type {

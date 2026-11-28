@@ -248,6 +248,7 @@ pub fn enable_virtual_console<W: Write>(
             }
         }
         conf.keymap_file = "/console/keymap".into();
+        conf.keymap = keymap.clone();
         let blob = load_keymap(
             keymap,
             vprop.get("KEYMAP_TOGGLE").map(String::as_str).unwrap_or(""),
