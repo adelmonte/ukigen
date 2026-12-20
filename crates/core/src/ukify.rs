@@ -145,7 +145,7 @@ static OPTS: &[Opt] = &[
         "os_release",
         Value,
         Some("UKI/OSRelease"),
-        "path to os-release file [.osrel section]"
+        "text or @path to os-release file [.osrel section]"
     ),
     o!(
         &["--cmdline"],
