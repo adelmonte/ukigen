@@ -17,7 +17,7 @@ backup=('etc/ukigen.toml')
 # zstd-sys compiles C; makepkg's -flto=auto turns it into GCC bitcode rust-lld can't link.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('5f4dceef2985a4b1f4f855b42627169631caf14e02777ce9b17b103fda5f0e2b')
+sha256sums=('2c1e4c069d739008b9e37c3735843d7411e9332d5b0bb34b70321b6709d6b5e9')
 
 prepare() {
   cd "$pkgname-$pkgver"
