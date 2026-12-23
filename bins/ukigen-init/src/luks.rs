@@ -49,7 +49,7 @@ fn prompt_text(template: &str, name: &str, label: &str) -> String {
 fn lockout_wait(secs: u64, cancel: &AtomicBool) -> bool {
     let plymouth = crate::plymouth::enabled();
     for left in (1..=secs).rev() {
-        let msg = format!("   Too many attempts, try again in {left}s");
+        let msg = format!("Too many attempts, try again in {left}s");
         if plymouth {
             console::status(&msg);
         } else {
@@ -140,7 +140,8 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &Atom
             }
             counter = format!("({left} left) ");
         }
-        let pass = match console::ask_password_cancellable(&format!("{prefix}{counter}{text}"), cancel) {
+        let prompt = format!("{prefix}{counter}{text}");
+        let pass = match console::ask_password_cancellable(&prompt, cancel) {
             Ok(Some(p)) => p,
             Ok(None) => return None, // a token unlocked the device meanwhile
             Err(e) => {
@@ -149,14 +150,15 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &Atom
             }
         };
         attempts += 1;
-        console::print("   Unlocking...\r");
-        if let Some(v) = try_slots(d, slots, &pass) {
-            console::print("\r\x1b[K");
+        // the prompt stays where it is while the passphrase is checked, so nothing jumps
+        console::print(&format!("\r\x1b[K{prompt} checking..."));
+        let volume = try_slots(d, slots, &pass);
+        console::print("\r\x1b[K");
+        if let Some(v) = volume {
             PASS_CACHE.lock().unwrap().push(pass);
             return Some(v);
         }
         prefix = "Incorrect passphrase — ";
-        console::print_line("   Incorrect passphrase, please try again");
         failures += 1;
         if lockout > 0 && failures >= lockout && !(max_tries > 0 && attempts >= max_tries) {
             if !lockout_wait(cfg.map_or(30, |c| c.lockout_time), cancel) {
