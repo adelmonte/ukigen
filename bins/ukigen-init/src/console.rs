@@ -201,11 +201,9 @@ pub fn ask_password_cancellable(prompt: &str, cancel: &std::sync::atomic::Atomic
     };
     zeroize::Zeroize::zeroize(&mut b);
     let _ = crate::sys::set_password_mode(false);
-    if mode == Echo::Plaintext {
-        // don't leave the passphrase on screen or in scrollback-visible state
-        redraw(&shown, &[], Echo::Silent);
-    }
-    print_line("");
+    // take the prompt off the screen: it would stay on the tty after boot, and in plaintext
+    // mode the passphrase with it
+    print("\r\x1b[K");
     res.map(|done| done.then_some(line))
 }
 

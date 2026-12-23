@@ -151,7 +151,7 @@ fn keyboard(d: &Device, slots: &[i32], name: &str, max_tries: u32, cancel: &Atom
         attempts += 1;
         console::print("   Unlocking...\r");
         if let Some(v) = try_slots(d, slots, &pass) {
-            console::print("                \r");
+            console::print("\r\x1b[K");
             PASS_CACHE.lock().unwrap().push(pass);
             return Some(v);
         }
