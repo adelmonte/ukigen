@@ -1,8 +1,8 @@
 # Maintainer: adelmonte
 
 pkgname=ukigen
-pkgver=0.1.6
-pkgrel=3
+pkgver=0.1.7
+pkgrel=1
 pkgdesc='Fast UKI and initramfs builder; drop-in for ukify/eukify and booster'
 arch=('x86_64')
 url='https://github.com/adelmonte/ukigen'
